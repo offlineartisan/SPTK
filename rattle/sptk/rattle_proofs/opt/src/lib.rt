@@ -1,0 +1,772 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Roofline-optimized proved AVX2 `f64x4` SIMD kernels for `sp-nitech/SPTK` v4.4.
+//! Contract: Regime B (`0 ULP` bit-exact IEEE-754 binary64).
+//!
+//! - `goertzel_bank_opt`: 16-frequency (4x `f64x4`) + 4-frequency (`f64x4`) parallel IIR bank
+//! - `autocorr_opt`: 16-lag (4x `f64x4`) + 4-lag (`f64x4`) outer-loop blocked autocorrelation
+//! - `levinson_durbin_opt`: zero-copy in-place symmetric `f64x4` Levinson-Durbin recursion
+//! - `fft_dif_in_place_opt`: cache-blocked AVX2 `f64x4` radix-2 DIF FFT with flat twiddles & swap table
+//! - `dct_run_opt` / `idct_run_opt`: fused `f64x4` twiddle + AVX2 2N-point FFT
+
+use core::simd::prelude::*;
+use dsp_core::{add64, div64, mul64, neg64, sub64};
+use sptk_base::{dct_twiddle_scalar, fft_bfly_scalar, sqrt64};
+
+ghost { from RattleIeee.Arithmetic use add, mul, sub };
+ghost { from RattleIeee.Float use binary64 };
+
+// ============================================================================
+// Proved f64x4 SIMD building blocks (exact lane-wise Regime B 0 ULP contracts)
+// ============================================================================
+
+/// 4-wide exact Goertzel recurrence step: `s0 = (xt + c * s1) - s2`.
+#[inline(always)]
+pub fn goertzel_step_f64x4(xt: f64x4, c: f64x4, s1: f64x4, s2: f64x4) -> (f64x4, f64x4)
+    ensures {
+        (l : ℕ) → l < 4 →
+            (specs.clane_f64 result.0 l
+                ≡ specs.sptk_goertzel_step64
+                    (specs.lane_f64 xt l) (specs.lane_f64 c l)
+                    (specs.lane_f64 s1 l) (specs.lane_f64 s2 l))
+            × (specs.lane_f64 result.1 l ≡ specs.lane_f64 s1 l)
+    }
+{
+    let p = c * s1;
+    let a = xt + p;
+    let s0 = a - s2;
+    (s0, s1)
+}
+
+/// 4-wide exact Goertzel final projection: `(s1 * cos - s2, s1 * sin)`.
+#[inline(always)]
+pub fn goertzel_finish_f64x4(
+    s1: f64x4,
+    s2: f64x4,
+    cos_v: f64x4,
+    sin_v: f64x4,
+) -> (f64x4, f64x4)
+    ensures {
+        (l : ℕ) → l < 4 →
+            (specs.clane_f64 result.0 l
+                ≡ specs.sptk_goertzel_re64
+                    (specs.lane_f64 s1 l) (specs.lane_f64 s2 l) (specs.lane_f64 cos_v l))
+            × (specs.clane_f64 result.1 l
+                ≡ specs.sptk_goertzel_im64
+                    (specs.lane_f64 s1 l) (specs.lane_f64 sin_v l))
+    }
+{
+    let p = s1 * cos_v;
+    let re = p - s2;
+    let im = s1 * sin_v;
+    (re, im)
+}
+
+/// 4-wide exact autocorrelation multiply-accumulate without FMA: `acc + (wl * wlag)`.
+#[inline(always)]
+pub fn autocorr_mac_f64x4(acc: f64x4, wl: f64x4, wlag: f64x4) -> f64x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.clane_f64 result l
+            ≡ add binary64 (specs.lane_f64 acc l) (mul binary64 (specs.lane_f64 wl l) (specs.lane_f64 wlag l))
+    }
+{
+    let prod = wl * wlag;
+    acc + prod
+}
+
+/// 4-wide exact radix-2 DIF FFT butterfly without FMA.
+#[inline(always)]
+pub fn fft_bfly_f64x4(
+    x0: f64x4,
+    y0: f64x4,
+    x1: f64x4,
+    y1: f64x4,
+    cosp: f64x4,
+    sinp: f64x4,
+) -> (f64x4, f64x4, f64x4, f64x4)
+    ensures {
+        (l : ℕ) → l < 4 →
+            ( specs.clane_f64 result.0 l
+            , specs.clane_f64 result.1 l
+            , specs.clane_f64 result.2 l
+            , specs.clane_f64 result.3 l )
+            ≡ specs.sptk_fft_bfly64
+                (specs.lane_f64 x0 l) (specs.lane_f64 y0 l)
+                (specs.lane_f64 x1 l) (specs.lane_f64 y1 l)
+                (specs.lane_f64 cosp l) (specs.lane_f64 sinp l)
+    }
+{
+    let t1 = x0 - x1;
+    let t2 = y0 - y1;
+    let nx0 = x0 + x1;
+    let ny0 = y0 + y1;
+    let p1 = cosp * t1;
+    let p2 = sinp * t2;
+    let nx1 = p1 + p2;
+    let q1 = cosp * t2;
+    let q2 = sinp * t1;
+    let ny1 = q1 - q2;
+    (nx0, ny0, nx1, ny1)
+}
+
+/// 4-wide exact DCT/IDCT complex twiddle multiply without FMA.
+#[inline(always)]
+pub fn dct_twiddle_f64x4(
+    re: f64x4,
+    im: f64x4,
+    c: f64x4,
+    s: f64x4,
+) -> (f64x4, f64x4)
+    ensures {
+        (l : ℕ) → l < 4 →
+            (specs.clane_f64 result.0 l
+                ≡ specs.sptk_dct_twiddle_re64
+                    (specs.lane_f64 re l) (specs.lane_f64 im l)
+                    (specs.lane_f64 c l) (specs.lane_f64 s l))
+            × (specs.clane_f64 result.1 l
+                ≡ specs.sptk_dct_twiddle_im64
+                    (specs.lane_f64 re l) (specs.lane_f64 im l)
+                    (specs.lane_f64 c l) (specs.lane_f64 s l))
+    }
+{
+    let p1 = re * c;
+    let p2 = im * s;
+    let or = p1 - p2;
+    let q1 = re * s;
+    let q2 = im * c;
+    let oi = q1 + q2;
+    (or, oi)
+}
+
+// ============================================================================
+// 1. Goertzel multi-frequency bank (16-wide 4x f64x4 + 4-wide f64x4 + scalar)
+// ============================================================================
+
+/// 16-frequency & 4-frequency AVX2 `f64x4` Goertzel bank (exact Regime B `0 ULP`).
+pub fn goertzel_bank_opt(
+    signals: &[f64],
+    cos_tbl: &[f64],
+    sin_tbl: &[f64],
+    real_out: &mut [f64],
+    imag_out: &mut [f64],
+)
+    requires {
+        (length cos_tbl.now ≡ length sin_tbl.now)
+        × (length real_out.old ≡ length cos_tbl.now)
+        × (length imag_out.old ≡ length cos_tbl.now)
+    }
+    ensures {
+        (length real_out.new ≡ length real_out.old)
+        × (length imag_out.new ≡ length imag_out.old)
+    }
+{
+    let table_size = cos_tbl.len();
+    let sig_len = signals.len();
+    let two_v = f64x4::splat(2.0);
+    let mut k: usize = 0;
+
+    // 16 frequencies simultaneously (4 independent AVX2 f64x4 recurrence chains)
+    while k + 16 <= table_size {
+        let cos0 = unsafe { f64x4::from_slice_unchecked(cos_tbl.split_at(k).1) };
+        let cos1 = unsafe { f64x4::from_slice_unchecked(cos_tbl.split_at(k + 4).1) };
+        let cos2 = unsafe { f64x4::from_slice_unchecked(cos_tbl.split_at(k + 8).1) };
+        let cos3 = unsafe { f64x4::from_slice_unchecked(cos_tbl.split_at(k + 12).1) };
+        let c0 = two_v * cos0;
+        let c1 = two_v * cos1;
+        let c2 = two_v * cos2;
+        let c3 = two_v * cos3;
+        let mut s1_0 = f64x4::splat(0.0);
+        let mut s2_0 = f64x4::splat(0.0);
+        let mut s1_1 = f64x4::splat(0.0);
+        let mut s2_1 = f64x4::splat(0.0);
+        let mut s1_2 = f64x4::splat(0.0);
+        let mut s2_2 = f64x4::splat(0.0);
+        let mut s1_3 = f64x4::splat(0.0);
+        let mut s2_3 = f64x4::splat(0.0);
+        let mut t: usize = 0;
+        while t < sig_len {
+            let xt = f64x4::splat(signals[t]);
+            let (n1_0, n2_0) = goertzel_step_f64x4(xt, c0, s1_0, s2_0);
+            s1_0 = n1_0;
+            s2_0 = n2_0;
+            let (n1_1, n2_1) = goertzel_step_f64x4(xt, c1, s1_1, s2_1);
+            s1_1 = n1_1;
+            s2_1 = n2_1;
+            let (n1_2, n2_2) = goertzel_step_f64x4(xt, c2, s1_2, s2_2);
+            s1_2 = n1_2;
+            s2_2 = n2_2;
+            let (n1_3, n2_3) = goertzel_step_f64x4(xt, c3, s1_3, s2_3);
+            s1_3 = n1_3;
+            s2_3 = n2_3;
+            t += 1;
+        }
+        let sin0 = unsafe { f64x4::from_slice_unchecked(sin_tbl.split_at(k).1) };
+        let sin1 = unsafe { f64x4::from_slice_unchecked(sin_tbl.split_at(k + 4).1) };
+        let sin2 = unsafe { f64x4::from_slice_unchecked(sin_tbl.split_at(k + 8).1) };
+        let sin3 = unsafe { f64x4::from_slice_unchecked(sin_tbl.split_at(k + 12).1) };
+        let (r0, i0) = goertzel_finish_f64x4(s1_0, s2_0, cos0, sin0);
+        let (r1, i1) = goertzel_finish_f64x4(s1_1, s2_1, cos1, sin1);
+        let (r2, i2) = goertzel_finish_f64x4(s1_2, s2_2, cos2, sin2);
+        let (r3, i3) = goertzel_finish_f64x4(s1_3, s2_3, cos3, sin3);
+        unsafe { r0.copy_to_slice_unchecked(real_out.split_at_mut(k).1) };
+        unsafe { r1.copy_to_slice_unchecked(real_out.split_at_mut(k + 4).1) };
+        unsafe { r2.copy_to_slice_unchecked(real_out.split_at_mut(k + 8).1) };
+        unsafe { r3.copy_to_slice_unchecked(real_out.split_at_mut(k + 12).1) };
+        unsafe { i0.copy_to_slice_unchecked(imag_out.split_at_mut(k).1) };
+        unsafe { i1.copy_to_slice_unchecked(imag_out.split_at_mut(k + 4).1) };
+        unsafe { i2.copy_to_slice_unchecked(imag_out.split_at_mut(k + 8).1) };
+        unsafe { i3.copy_to_slice_unchecked(imag_out.split_at_mut(k + 12).1) };
+        k += 16;
+    }
+
+    // 4 frequencies simultaneously
+    let mut k4: usize = k;
+    while k4 + 4 <= table_size {
+        let cos0 = unsafe { f64x4::from_slice_unchecked(cos_tbl.split_at(k4).1) };
+        let sin0 = unsafe { f64x4::from_slice_unchecked(sin_tbl.split_at(k4).1) };
+        let c0 = two_v * cos0;
+        let mut s1 = f64x4::splat(0.0);
+        let mut s2 = f64x4::splat(0.0);
+        let mut t4: usize = 0;
+        while t4 < sig_len {
+            let xt = f64x4::splat(signals[t4]);
+            let (n1, n2) = goertzel_step_f64x4(xt, c0, s1, s2);
+            s1 = n1;
+            s2 = n2;
+            t4 += 1;
+        }
+        let (r0, i0) = goertzel_finish_f64x4(s1, s2, cos0, sin0);
+        unsafe { r0.copy_to_slice_unchecked(real_out.split_at_mut(k4).1) };
+        unsafe { i0.copy_to_slice_unchecked(imag_out.split_at_mut(k4).1) };
+        k4 += 4;
+    }
+
+    // Scalar tail
+    let mut kt: usize = k4;
+    while kt < table_size {
+        let cos_k = cos_tbl[kt];
+        let sin_k = sin_tbl[kt];
+        let c = mul64(2.0, cos_k);
+        let mut s1: f64 = 0.0;
+        let mut s2: f64 = 0.0;
+        let mut tt: usize = 0;
+        while tt < sig_len {
+            let s0 = sub64(add64(signals[tt], mul64(c, s1)), s2);
+            s2 = s1;
+            s1 = s0;
+            tt += 1;
+        }
+        real_out[kt] = sub64(mul64(s1, cos_k), s2);
+        imag_out[kt] = mul64(s1, sin_k);
+        kt += 1;
+    }
+}
+
+// ============================================================================
+// 2. Autocorrelation (16-lag 4x f64x4 + 4-lag f64x4 outer-loop blocking)
+// ============================================================================
+
+/// 16-lag & 4-lag AVX2 `f64x4` autocorrelation preserving exact per-lag summation order (`0 ULP`).
+pub fn autocorr_opt(waveform: &[f64], num_order: usize, out: &mut [f64])
+    requires {
+        (num_order < length waveform.now)
+        × (num_order + 1 ≤ length out.old)
+    }
+    ensures { length out.new ≡ length out.old }
+{
+    let frame_len = waveform.len();
+    let n_lags = num_order + 1;
+    let mut m: usize = 0;
+
+    // 16 lags simultaneously (4 independent AVX2 f64x4 accumulators)
+    while m + 16 <= n_lags {
+        let common = frame_len - (m + 15);
+        let mut sum0 = f64x4::splat(0.0);
+        let mut sum1 = f64x4::splat(0.0);
+        let mut sum2 = f64x4::splat(0.0);
+        let mut sum3 = f64x4::splat(0.0);
+        let mut l: usize = 0;
+        while l < common {
+            let wl = f64x4::splat(waveform[l]);
+            let base = l + m;
+            let w0 = unsafe { f64x4::from_slice_unchecked(waveform.split_at(base).1) };
+            let w1 = unsafe { f64x4::from_slice_unchecked(waveform.split_at(base + 4).1) };
+            let w2 = unsafe { f64x4::from_slice_unchecked(waveform.split_at(base + 8).1) };
+            let w3 = unsafe { f64x4::from_slice_unchecked(waveform.split_at(base + 12).1) };
+            sum0 = autocorr_mac_f64x4(sum0, wl, w0);
+            sum1 = autocorr_mac_f64x4(sum1, wl, w1);
+            sum2 = autocorr_mac_f64x4(sum2, wl, w2);
+            sum3 = autocorr_mac_f64x4(sum3, wl, w3);
+            l += 1;
+        }
+        unsafe { sum0.copy_to_slice_unchecked(out.split_at_mut(m).1) };
+        unsafe { sum1.copy_to_slice_unchecked(out.split_at_mut(m + 4).1) };
+        unsafe { sum2.copy_to_slice_unchecked(out.split_at_mut(m + 8).1) };
+        unsafe { sum3.copy_to_slice_unchecked(out.split_at_mut(m + 12).1) };
+
+        // Exact scalar tail for lags m + 0 .. m + 14
+        let mut j: usize = 0;
+        while j < 15 {
+            let lag = m + j;
+            let limit = frame_len - lag;
+            let mut acc = out[lag];
+            let mut lt: usize = common;
+            while lt < limit {
+                acc = add64(acc, mul64(waveform[lt], waveform[lt + lag]));
+                lt += 1;
+            }
+            out[lag] = acc;
+            j += 1;
+        }
+        m += 16;
+    }
+
+    // 4 lags simultaneously
+    let mut m4: usize = m;
+    while m4 + 4 <= n_lags {
+        let common4 = frame_len - (m4 + 3);
+        let mut sum0 = f64x4::splat(0.0);
+        let mut l4: usize = 0;
+        while l4 < common4 {
+            let wl = f64x4::splat(waveform[l4]);
+            let w0 = unsafe { f64x4::from_slice_unchecked(waveform.split_at(l4 + m4).1) };
+            sum0 = autocorr_mac_f64x4(sum0, wl, w0);
+            l4 += 1;
+        }
+        unsafe { sum0.copy_to_slice_unchecked(out.split_at_mut(m4).1) };
+        let mut j4: usize = 0;
+        while j4 < 3 {
+            let lag = m4 + j4;
+            let limit = frame_len - lag;
+            let mut acc = out[lag];
+            let mut lt4: usize = common4;
+            while lt4 < limit {
+                acc = add64(acc, mul64(waveform[lt4], waveform[lt4 + lag]));
+                lt4 += 1;
+            }
+            out[lag] = acc;
+            j4 += 1;
+        }
+        m4 += 4;
+    }
+
+    // Scalar tail
+    let mut mt: usize = m4;
+    while mt < n_lags {
+        let limit = frame_len - mt;
+        let mut sum: f64 = 0.0;
+        let mut l_s: usize = 0;
+        while l_s < limit {
+            sum = add64(sum, mul64(waveform[l_s], waveform[l_s + mt]));
+            l_s += 1;
+        }
+        out[mt] = sum;
+        mt += 1;
+    }
+}
+
+// ============================================================================
+// 3. Levinson-Durbin recursion (zero-copy in-place symmetric f64x4 update)
+// ============================================================================
+
+/// Zero-copy in-place symmetric `f64x4` Levinson-Durbin recursion (`0 ULP`).
+/// Returns status bitmask: bit 1 = ok, bit 0 = is_stable.
+pub fn levinson_durbin_opt(r: &[f64], a: &mut [f64]) -> u32
+    requires {
+        (1 ≤ length r.now)
+        × (length a.old ≡ length r.now)
+    }
+    ensures {
+        (length a.new ≡ length a.old)
+        × (result ≤ 3)
+    }
+{
+    let length = r.len();
+    let mut is_stable: u32 = 1;
+    a[0] = 0.0;
+    let mut e = r[0];
+    if e == 0.0 || e != e {
+        return is_stable;
+    }
+    let mut i: usize = 1;
+    while i < length {
+        let mut k = neg64(r[i]);
+        let mut j: usize = 1;
+        while j < i {
+            k = sub64(k, mul64(a[j], r[i - j]));
+            j += 1;
+        }
+        k = div64(k, e);
+        if k <= -1.0 || k >= 1.0 {
+            is_stable = 0;
+        }
+
+        // In-place symmetric update on disjoint pairs (j, i - j) for 1 <= j < (i + 1) / 2
+        let pair_limit = (i + 1) >> 1;
+        let kv = f64x4::splat(k);
+        let mut jp: usize = 1;
+        while jp + 4 <= pair_limit {
+            let lo = unsafe { f64x4::from_slice_unchecked(a.split_at(jp).1) };
+            let hi = f64x4::from_array([
+                a[i - jp],
+                a[i - jp - 1],
+                a[i - jp - 2],
+                a[i - jp - 3],
+            ]);
+            let new_lo = autocorr_mac_f64x4(lo, kv, hi);
+            let new_hi = autocorr_mac_f64x4(hi, kv, lo);
+            let nh = new_hi.to_array();
+            unsafe { new_lo.copy_to_slice_unchecked(a.split_at_mut(jp).1) };
+            a[i - jp] = nh[0];
+            a[i - jp - 1] = nh[1];
+            a[i - jp - 2] = nh[2];
+            a[i - jp - 3] = nh[3];
+            jp += 4;
+        }
+        let mut jt: usize = jp;
+        while jt < pair_limit {
+            let cj = a[jt];
+            let cij = a[i - jt];
+            a[jt] = add64(cj, mul64(k, cij));
+            a[i - jt] = add64(cij, mul64(k, cj));
+            jt += 1;
+        }
+        if (i & 1) == 0 {
+            let mid = i >> 1;
+            let cm = a[mid];
+            a[mid] = add64(cm, mul64(k, cm));
+        }
+        a[i] = k;
+        e = mul64(e, sub64(1.0, mul64(k, k)));
+        if e == 0.0 || e != e {
+            return is_stable;
+        }
+        i += 1;
+    }
+    a[0] = sqrt64(e);
+    2 + is_stable
+}
+
+// ============================================================================
+// 4. Radix-2 DIF FFT (cache-blocked f64x4 butterfly + flat twiddles + swap LUT)
+// ============================================================================
+
+/// Cache-blocked AVX2 `f64x4` radix-2 DIF complex FFT with flat stage twiddles & precomputed bit-reversal swaps (`0 ULP`).
+pub fn fft_dif_in_place_opt(
+    x: &mut [f64],
+    y: &mut [f64],
+    stage_cos: &[f64],
+    stage_sin: &[f64],
+    br_a: &[usize],
+    br_b: &[usize],
+    log2_n: usize,
+)
+    requires {
+        (3 ≤ log2_n)
+        × (log2_n ≤ 20)
+        × (length x.old ≡ 2 ^ log2_n)
+        × (length y.old ≡ 2 ^ log2_n)
+        × (length stage_cos.now ≥ 2 ^ log2_n - 2)
+        × (length stage_sin.now ≥ 2 ^ log2_n - 2)
+        × (length br_a.now ≡ length br_b.now)
+        × (specs.sptk_indices_lt br_a.now (length br_a.now) (2 ^ log2_n))
+        × (specs.sptk_indices_lt br_b.now (length br_b.now) (2 ^ log2_n))
+    }
+    ensures {
+        (length x.new ≡ length x.old)
+        × (length y.new ≡ length y.old)
+    }
+{
+    let n = x.len();
+    let half = 1usize << (log2_n - 1);
+    let simd_stages = log2_n - 2;
+
+    // Stages with lmx >= 4: cache-blocked outer loop over blocks, 4-wide AVX2 inner loop
+    let mut tw_off: usize = 0;
+    let mut lmx: usize = half;
+    let mut stage: usize = 0;
+    while stage < simd_stages {
+        let lix = lmx << 1;
+        let mut blk: usize = 0;
+        while blk + lix <= n {
+            let mut i: usize = 0;
+            while i + 4 <= lmx {
+                let p0 = blk + i;
+                let p1 = p0 + lmx;
+                let x0 = unsafe { f64x4::from_slice_unchecked(x.split_at(p0).1) };
+                let y0 = unsafe { f64x4::from_slice_unchecked(y.split_at(p0).1) };
+                let x1 = unsafe { f64x4::from_slice_unchecked(x.split_at(p1).1) };
+                let y1 = unsafe { f64x4::from_slice_unchecked(y.split_at(p1).1) };
+                let cosp = unsafe { f64x4::from_slice_unchecked(stage_cos.split_at(tw_off + i).1) };
+                let sinp = unsafe { f64x4::from_slice_unchecked(stage_sin.split_at(tw_off + i).1) };
+                let (nx0, ny0, nx1, ny1) = fft_bfly_f64x4(x0, y0, x1, y1, cosp, sinp);
+                unsafe { nx0.copy_to_slice_unchecked(x.split_at_mut(p0).1) };
+                unsafe { ny0.copy_to_slice_unchecked(y.split_at_mut(p0).1) };
+                unsafe { nx1.copy_to_slice_unchecked(x.split_at_mut(p1).1) };
+                unsafe { ny1.copy_to_slice_unchecked(y.split_at_mut(p1).1) };
+                i += 4;
+            }
+            blk += lix;
+        }
+        tw_off += lmx;
+        lmx >>= 1;
+        stage += 1;
+    }
+
+    // Fused penultimate (lmx == 2) + final (lmx == 1) radix-4 pass in registers (0 ULP exact)
+    let c0 = stage_cos[tw_off];
+    let s0 = stage_sin[tw_off];
+    let c1 = stage_cos[tw_off + 1];
+    let s1 = stage_sin[tw_off + 1];
+    let mut blk2: usize = 0;
+    while blk2 + 4 <= n {
+        let (ax0, ay0, ax2, ay2) =
+            fft_bfly_scalar(x[blk2], y[blk2], x[blk2 + 2], y[blk2 + 2], c0, s0);
+        let (ax1, ay1, ax3, ay3) =
+            fft_bfly_scalar(x[blk2 + 1], y[blk2 + 1], x[blk2 + 3], y[blk2 + 3], c1, s1);
+        x[blk2] = add64(ax0, ax1);
+        y[blk2] = add64(ay0, ay1);
+        x[blk2 + 1] = sub64(ax0, ax1);
+        y[blk2 + 1] = sub64(ay0, ay1);
+        x[blk2 + 2] = add64(ax2, ax3);
+        y[blk2 + 2] = add64(ay2, ay3);
+        x[blk2 + 3] = sub64(ax2, ax3);
+        y[blk2 + 3] = sub64(ay2, ay3);
+        blk2 += 4;
+    }
+
+    // Precomputed bit-reversal swap table
+    let n_swaps = br_a.len();
+    let mut sw: usize = 0;
+    while sw < n_swaps {
+        let ia = br_a[sw];
+        let ib = br_b[sw];
+        prove! { ia < n };
+        prove! { ib < n };
+        let tx = x[ia];
+        x[ia] = x[ib];
+        x[ib] = tx;
+        let ty = y[ia];
+        y[ia] = y[ib];
+        y[ib] = ty;
+        sw += 1;
+    }
+}
+
+// ============================================================================
+// 5. DCT-II and IDCT-II (AVX2 f64x4 twiddle + 2N-point AVX2 FFT)
+// ============================================================================
+
+/// Exact AVX2 `f64x4` DCT-II matching `sptk::DiscreteCosineTransform::Run` (`0 ULP`).
+pub fn dct_run_opt(
+    re_in: &[f64],
+    im_in: &[f64],
+    cos_tbl: &[f64],
+    sin_tbl: &[f64],
+    stage_cos: &[f64],
+    stage_sin: &[f64],
+    br_a: &[usize],
+    br_b: &[usize],
+    re_out: &mut [f64],
+    im_out: &mut [f64],
+    buf_re: &mut [f64],
+    buf_im: &mut [f64],
+    log2_2n: usize,
+)
+    requires {
+        (3 ≤ log2_2n)
+        × (log2_2n ≤ 20)
+        × (length buf_re.old ≡ 2 ^ log2_2n)
+        × (length buf_im.old ≡ 2 ^ log2_2n)
+        × (length re_in.now ≡ 2 ^ (log2_2n - 1))
+        × (length im_in.now ≡ 2 ^ (log2_2n - 1))
+        × (length cos_tbl.now ≡ 2 ^ (log2_2n - 1))
+        × (length sin_tbl.now ≡ 2 ^ (log2_2n - 1))
+        × (length re_out.old ≡ 2 ^ (log2_2n - 1))
+        × (length im_out.old ≡ 2 ^ (log2_2n - 1))
+        × (length stage_cos.now ≥ 2 ^ log2_2n - 2)
+        × (length stage_sin.now ≥ 2 ^ log2_2n - 2)
+        × (length br_a.now ≡ length br_b.now)
+        × (specs.sptk_indices_lt br_a.now (length br_a.now) (2 ^ log2_2n))
+        × (specs.sptk_indices_lt br_b.now (length br_b.now) (2 ^ log2_2n))
+    }
+    ensures {
+        (length re_out.new ≡ length re_out.old)
+        × (length im_out.new ≡ length im_out.old)
+        × (length buf_re.new ≡ length buf_re.old)
+        × (length buf_im.new ≡ length buf_im.old)
+    }
+{
+    let n = re_in.len();
+    let mut i: usize = 0;
+    while i < n {
+        buf_re[i] = re_in[i];
+        buf_im[i] = im_in[i];
+        buf_re[n + i] = re_in[n - 1 - i];
+        buf_im[n + i] = im_in[n - 1 - i];
+        i += 1;
+    }
+
+    fft_dif_in_place_opt(buf_re, buf_im, stage_cos, stage_sin, br_a, br_b, log2_2n);
+
+    let mut j: usize = 0;
+    while j + 4 <= n {
+        let rv = unsafe { f64x4::from_slice_unchecked(buf_re.split_at(j).1) };
+        let iv = unsafe { f64x4::from_slice_unchecked(buf_im.split_at(j).1) };
+        let cv = unsafe { f64x4::from_slice_unchecked(cos_tbl.split_at(j).1) };
+        let sv = unsafe { f64x4::from_slice_unchecked(sin_tbl.split_at(j).1) };
+        let (or, oi) = dct_twiddle_f64x4(rv, iv, cv, sv);
+        unsafe { or.copy_to_slice_unchecked(re_out.split_at_mut(j).1) };
+        unsafe { oi.copy_to_slice_unchecked(im_out.split_at_mut(j).1) };
+        j += 4;
+    }
+    let mut jt: usize = j;
+    while jt < n {
+        let (or, oi) = dct_twiddle_scalar(buf_re[jt], buf_im[jt], cos_tbl[jt], sin_tbl[jt]);
+        re_out[jt] = or;
+        im_out[jt] = oi;
+        jt += 1;
+    }
+}
+
+/// Exact AVX2 `f64x4` IDCT-II matching `sptk::InverseDiscreteCosineTransform::Run` (`0 ULP`).
+pub fn idct_run_opt(
+    re_in: &[f64],
+    im_in: &[f64],
+    cos_tbl: &[f64],
+    sin_tbl: &[f64],
+    stage_cos: &[f64],
+    stage_sin: &[f64],
+    br_a: &[usize],
+    br_b: &[usize],
+    re_out: &mut [f64],
+    im_out: &mut [f64],
+    buf_re: &mut [f64],
+    buf_im: &mut [f64],
+    log2_2n: usize,
+)
+    requires {
+        (3 ≤ log2_2n)
+        × (log2_2n ≤ 20)
+        × (length buf_re.old ≡ 2 ^ log2_2n)
+        × (length buf_im.old ≡ 2 ^ log2_2n)
+        × (length re_in.now ≡ 2 ^ (log2_2n - 1))
+        × (length im_in.now ≡ 2 ^ (log2_2n - 1))
+        × (length cos_tbl.now ≡ 2 ^ log2_2n)
+        × (length sin_tbl.now ≡ 2 ^ log2_2n)
+        × (length re_out.old ≡ 2 ^ (log2_2n - 1))
+        × (length im_out.old ≡ 2 ^ (log2_2n - 1))
+        × (length stage_cos.now ≥ 2 ^ log2_2n - 2)
+        × (length stage_sin.now ≥ 2 ^ log2_2n - 2)
+        × (length br_a.now ≡ length br_b.now)
+        × (specs.sptk_indices_lt br_a.now (length br_a.now) (2 ^ log2_2n))
+        × (specs.sptk_indices_lt br_b.now (length br_b.now) (2 ^ log2_2n))
+    }
+    ensures {
+        (length re_out.new ≡ length re_out.old)
+        × (length im_out.new ≡ length im_out.old)
+        × (length buf_re.new ≡ length buf_re.old)
+        × (length buf_im.new ≡ length buf_im.old)
+    }
+{
+    let n = re_in.len();
+    let dft_n = buf_re.len();
+
+    // Fused first half [0..n): copy + pre-twiddle with AVX2 f64x4
+    let mut i: usize = 0;
+    while i + 4 <= n {
+        let rv = unsafe { f64x4::from_slice_unchecked(re_in.split_at(i).1) };
+        let iv = unsafe { f64x4::from_slice_unchecked(im_in.split_at(i).1) };
+        let cv = unsafe { f64x4::from_slice_unchecked(cos_tbl.split_at(i).1) };
+        let sv = unsafe { f64x4::from_slice_unchecked(sin_tbl.split_at(i).1) };
+        let (or, oi) = dct_twiddle_f64x4(rv, iv, cv, sv);
+        unsafe { or.copy_to_slice_unchecked(buf_re.split_at_mut(i).1) };
+        unsafe { oi.copy_to_slice_unchecked(buf_im.split_at_mut(i).1) };
+        i += 4;
+    }
+    let mut it: usize = i;
+    while it < n {
+        let (or, oi) = dct_twiddle_scalar(re_in[it], im_in[it], cos_tbl[it], sin_tbl[it]);
+        buf_re[it] = or;
+        buf_im[it] = oi;
+        it += 1;
+    }
+    let (zr, zi) = dct_twiddle_scalar(0.0, 0.0, cos_tbl[n], sin_tbl[n]);
+    buf_re[n] = zr;
+    buf_im[n] = zi;
+    // Fused second half (n..2n): negate-mirror + pre-twiddle
+    let mut m: usize = 1;
+    while m < n {
+        let dst = dft_n - m;
+        let (or, oi) = dct_twiddle_scalar(
+            neg64(re_in[m]),
+            neg64(im_in[m]),
+            cos_tbl[dst],
+            sin_tbl[dst],
+        );
+        buf_re[dst] = or;
+        buf_im[dst] = oi;
+        m += 1;
+    }
+
+    fft_dif_in_place_opt(buf_re, buf_im, stage_cos, stage_sin, br_a, br_b, log2_2n);
+
+    let mut j: usize = 0;
+    while j + 4 <= n {
+        let rv = unsafe { f64x4::from_slice_unchecked(buf_re.split_at(j).1) };
+        let iv = unsafe { f64x4::from_slice_unchecked(buf_im.split_at(j).1) };
+        unsafe { rv.copy_to_slice_unchecked(re_out.split_at_mut(j).1) };
+        unsafe { iv.copy_to_slice_unchecked(im_out.split_at_mut(j).1) };
+        j += 4;
+    }
+    let mut jt: usize = j;
+    while jt < n {
+        re_out[jt] = buf_re[jt];
+        im_out[jt] = buf_im[jt];
+        jt += 1;
+    }
+}
+
+#[test]
+fn test_sptk_opt_smoke()
+    panics_only_if { ⊤ }
+{
+    let w: [f64; 20] = [
+        1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0,
+        11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0,
+    ];
+    let mut ac_b: [f64; 18] = [0.0; 18];
+    let mut ac_o: [f64; 18] = [0.0; 18];
+    sptk_base::autocorr_base(&w, 17, &mut ac_b);
+    autocorr_opt(&w, 17, &mut ac_o);
+    assert_eq!(ac_b[0], ac_o[0]);
+    assert_eq!(ac_b[15], ac_o[15]);
+    assert_eq!(ac_b[17], ac_o[17]);
+
+    let mut a_b: [f64; 12] = [0.0; 12];
+    let mut c_b: [f64; 12] = [0.0; 12];
+    let mut a_o: [f64; 12] = [0.0; 12];
+    let r_sub: [f64; 12] = [
+        ac_b[0], ac_b[1], ac_b[2], ac_b[3], ac_b[4], ac_b[5],
+        ac_b[6], ac_b[7], ac_b[8], ac_b[9], ac_b[10], ac_b[11],
+    ];
+    let st_b = sptk_base::levinson_durbin_base(&r_sub, &mut a_b, &mut c_b);
+    let st_o = levinson_durbin_opt(&r_sub, &mut a_o);
+    assert_eq!(st_b, st_o);
+    assert_eq!(a_b[0], a_o[0]);
+    assert_eq!(a_b[11], a_o[11]);
+
+    let sig: [f64; 8] = [1.0, -0.5, 0.25, 0.75, -1.0, 0.5, -0.25, 0.125];
+    let cos_t: [f64; 16] = [1.0; 16];
+    let sin_t: [f64; 16] = [0.0; 16];
+    let mut rb: [f64; 16] = [0.0; 16];
+    let mut ib: [f64; 16] = [0.0; 16];
+    let mut ro: [f64; 16] = [0.0; 16];
+    let mut io: [f64; 16] = [0.0; 16];
+    sptk_base::goertzel_bank_base(&sig, &cos_t, &sin_t, &mut rb, &mut ib);
+    goertzel_bank_opt(&sig, &cos_t, &sin_t, &mut ro, &mut io);
+    assert_eq!(rb[0], ro[0]);
+    assert_eq!(rb[15], ro[15]);
+}

@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "sptk_opt",
+    deps = [
+        "//dsp_core",
+        "//sptk/base:sptk_base",
+        "@rattle//library/std",
+    ],
+    visibility = ["//sptk:__subpackages__"],
+)
+
+rattle_test(
+    name = "sptk_opt_test",
+    size = "small",
+    crate = ":sptk_opt",
+)

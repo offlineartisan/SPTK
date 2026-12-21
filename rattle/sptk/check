@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT"
+
+echo "=== 1. Oracle SHA-256 integrity check ==="
+(cd dsp_flow/sptk/oracle && sha256sum -c sha256sums.txt)
+
+echo "=== 2. Zero-escape check (prototypes/sptk/) ==="
+if grep -rnE '\b(axiom|postulate|sorry|admit|unproved)\b|proved[[:space:]]*=[[:space:]]*False' prototypes/sptk/; then
+  echo "FAIL: forbidden proof escape found" >&2
+  exit 1
+fi
+
+echo "=== 3. Duplicate spec/lemma check against dsp_core ==="
+if python3 docs/dsp/tools/dup_scan.py --min 2 | grep -q "sptk"; then
+  echo "FAIL: duplicated spec/lemma found in prototypes/sptk/" >&2
+  exit 1
+fi
+
+echo "=== 4. Bazel proofs, unit tests (--nocache_test_results), and shared library ==="
+(cd prototypes && bazel test //sptk/... //dsp_core/... --nocache_test_results && bazel build //sptk:sptk_bridge //sptk:libsptk_rattle.so)
+
+echo "=== 5. Assembly audit (0 ud2 in all hot opt kernels and real AVX2 %ymm in SIMD kernels) ==="
+SO="prototypes/bazel-bin/sptk/libsptk_rattle.so"
+for sym in \
+  'sptk_bridge::sptk_rattle_goertzel_opt' \
+  'sptk_bridge::sptk_rattle_autocorr_opt' \
+  'sptk_opt::fft_dif_in_place_opt' \
+  'sptk_bridge::sptk_rattle_dct_opt' \
+  'sptk_bridge::sptk_rattle_idct_opt'; do
+  n_ud2=$(objdump -d -j .rattle.text --disassemble="$sym" "$SO" | grep -c '\bud2\b' || true)
+  n_ymm=$(objdump -d -j .rattle.text --disassemble="$sym" "$SO" | grep -c '%ymm' || true)
+  printf "  %-48s ymm=%3d ud2=%d\n" "$sym" "$n_ymm" "$n_ud2"
+  if [ "$n_ud2" -ne 0 ]; then
+    echo "FAIL: unexpected ud2 in $sym" >&2
+    exit 1
+  fi
+  if [ "$n_ymm" -eq 0 ]; then
+    echo "FAIL: no AVX2 %ymm instructions in $sym" >&2
+    exit 1
+  fi
+done
+n_ud2_ld=$(objdump -d -j .rattle.text --disassemble='sptk_bridge::sptk_rattle_levinson_opt' "$SO" | grep -c '\bud2\b' || true)
+printf "  %-48s ud2=%d\n" 'sptk_bridge::sptk_rattle_levinson_opt' "$n_ud2_ld"
+if [ "$n_ud2_ld" -ne 0 ]; then
+  echo "FAIL: unexpected ud2 in sptk_bridge::sptk_rattle_levinson_opt" >&2
+  exit 1
+fi
+
+echo "=== 6. Default zero-Rattle pure-Rust formatting, zero-unsafe, and tests ==="
+if grep -n '\bunsafe\b' dsp_flow/sptk/gedk_app/src/dsp.rs; then
+  echo "FAIL: unsafe found in pure-Rust src/dsp.rs" >&2
+  exit 1
+fi
+(cd dsp_flow/sptk/gedk_app && cargo fmt --check && cargo test --offline --release)
+
+echo "=== 7. Rattle-enabled parity across all SPTK_RATTLE selectors ==="
+for mode in rust base opt all; do
+  echo "--- SPTK_RATTLE=$mode ---"
+  (cd dsp_flow/sptk/gedk_app && SPTK_RATTLE="$mode" cargo test --offline --release --features rattle)
+done
+
+echo "=== 8. Snapshot and benchmark artifacts check ==="
+test -f dsp_flow/sptk/gedk_app/orig_snapshot/dsp.rs
+test -f dsp_flow/sptk/bench/timings.csv
+test -f dsp_flow/sptk/bench/run.json
+
+echo "=== ALL SPTK CHECKS PASSED ==="

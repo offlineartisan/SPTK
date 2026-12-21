@@ -1,0 +1,180 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_powers
+from Rattle.core.specs.Lemmas.Numbers.Simd use lanes
+from Rattle.dsp_core.specs.Lemmas.Canon use add-canon-l, add-canon-r, canon, mul-canon-l, mul-canon-r, sub-canon-l, sub-canon-r
+from Rattle.sptk_base.crate.needs use
+    autocorr_base-loop-l-preserved-goal, autocorr_base-loop-m-preserved-goal,
+    fft_dif_in_place_base-in_bounds-sine_table-2-goal,
+    fft_dif_in_place_base-in_bounds-sine_table-goal,
+    goertzel_bank_base-loop-k-preserved-goal, goertzel_bank_base-loop-t-preserved-goal
+from Rattle.sptk_base.specs use sptk_ac_sum, sptk_goertzel_state
+from RattleIeee.Float use Float, binary64, canonical_nan, canonicalize
+from native.Bits use mul-two-pow-lt-two-pow, two-pow-le-two-pow
+from native.Nat use pow-suc
+from native.List use elements, get_elem?-eq-get_or, length-set
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements, with_powers, auto, canon, lanes, length-set)
+
+sptk_goertzel_state_canon_c :
+    (sigs : List Float) (c : Float) (t : ℕ)
+    → sptk_goertzel_state sigs (canonicalize c) t ≡ sptk_goertzel_state sigs c t
+sptk_goertzel_state_canon_c _ _ zero = refl
+sptk_goertzel_state_canon_c sigs c (suc t) =
+    let ih = sptk_goertzel_state_canon_c sigs c t in
+    let prev = sptk_goertzel_state sigs c t in
+    let mc = mul-canon-l binary64 c prev.0 in
+    grind only (ih, mc)
+
+pub autocorr_base-loop-l-preserved {𝓁} : autocorr_base-loop-l-preserved-goal {𝓁}
+autocorr_base-loop-l-preserved known =
+    let next : known.l.result ≡ suc known.loop-l.l = omega in
+    let v0 = get_elem?-eq-get_or known.args.waveform.now canonical_nan {n = known.loop-l.l} omega in
+    let v1 = get_elem?-eq-get_or known.args.waveform.now canonical_nan {n = known.loop-l.l + known.loop-m.m} omega in
+    let acl = add-canon-l binary64 known.loop-l.sum known.mul64.result in
+    let acr = add-canon-r binary64 (canonicalize known.loop-l.sum) known.mul64.result in
+    let step = ap (sptk_ac_sum known.args.waveform.now known.loop-m.m) next in
+    ( omega
+    , grind only
+        ( step, v0, v1, acl, acr
+        , known.loop-l.invariant.1
+        , known.element-waveform.is
+        , known.element-waveform-2.is
+        , known.mul64.ensures.value
+        , known.add64-sum.ensures.value )
+    )
+
+pub autocorr_base-loop-m-preserved {𝓁} : autocorr_base-loop-m-preserved-goal {𝓁}
+autocorr_base-loop-m-preserved known =
+    ( omega
+    , grind (length-set)
+    , λ k lt.
+        let cases : (k < known.loop-m.m) ⊎ (k ≡ known.loop-m.m) = omega in
+        elim cases [
+            inl hlt ↦ grind (elements, known.loop-m.invariant.2 k hlt)
+            | inr heq ↦
+                let l_eq : known.loop-l.l ≡ known.len-frame_len.result - known.loop-m.m = omega in
+                let inv = known.loop-l.invariant.1 in
+                grind (elements, heq, l_eq, inv)
+        ]
+    )
+
+pub goertzel_bank_base-loop-t-preserved {𝓁} : goertzel_bank_base-loop-t-preserved-goal {𝓁}
+goertzel_bank_base-loop-t-preserved known =
+    let next : known.t.result ≡ suc known.loop-t.t = omega in
+    let step = ap (sptk_goertzel_state known.args.signals.now known.mul64-c.result) next in
+    let vx = get_elem?-eq-get_or known.args.signals.now canonical_nan {n = known.loop-t.t} omega in
+    let mcr = mul-canon-r binary64 known.mul64-c.result known.loop-t.s1 in
+    let acr = add-canon-r binary64 known.element-signals.value known.mul64.result in
+    let scl = sub-canon-l binary64 known.add64.result known.loop-t.s2 in
+    let scr = sub-canon-r binary64 (canonicalize known.add64.result) known.loop-t.s2 in
+    ( omega
+    , grind only
+        ( step, vx, mcr, acr, scl, scr
+        , known.loop-t.invariant.1
+        , known.loop-t.invariant.2
+        , known.element-signals.is
+        , known.mul64.ensures.value
+        , known.add64.ensures.value
+        , known.sub64-s0.ensures.value )
+    , grind only (step, known.loop-t.invariant.1)
+    )
+
+pub goertzel_bank_base-loop-k-preserved {𝓁} : goertzel_bank_base-loop-k-preserved-goal {𝓁}
+goertzel_bank_base-loop-k-preserved known =
+    let t_eq : known.loop-t.t ≡ known.len-sig_len.result = omega in
+    let vcos = get_elem?-eq-get_or known.args.cos_tbl.now canonical_nan {n = known.loop-k.k} omega in
+    let vsin = get_elem?-eq-get_or known.args.sin_tbl.now canonical_nan {n = known.loop-k.k} omega in
+    let stc = sptk_goertzel_state_canon_c known.args.signals.now known.mul64-c.result known.len-sig_len.result in
+    let mcl1 = mul-canon-l binary64 known.loop-t.s1 known.element-cos_tbl.value in
+    let scl = sub-canon-l binary64 known.mul64-2.result known.loop-t.s2 in
+    let scr = sub-canon-r binary64 (canonicalize known.mul64-2.result) known.loop-t.s2 in
+    let mcl2 = mul-canon-l binary64 known.loop-t.s1 known.element-sin_tbl.value in
+    ( omega
+    , grind (length-set)
+    , grind (length-set)
+    , λ j lt.
+        let cases : (j < known.loop-k.k) ⊎ (j ≡ known.loop-k.k) = omega in
+        elim cases [
+            inl hlt ↦ grind (elements, known.loop-k.invariant.3 j hlt)
+            | inr heq ↦
+                grind (elements, heq, t_eq, vcos, stc, mcl1, scl, scr
+                    , known.element-cos_tbl.is
+                    , known.mul64-c.ensures.value
+                    , known.loop-t.invariant.1
+                    , known.loop-t.invariant.2
+                    , known.mul64-2.ensures.value
+                    , known.sub64-real_out.ensures.value)
+        ]
+    , λ j lt.
+        let cases : (j < known.loop-k.k) ⊎ (j ≡ known.loop-k.k) = omega in
+        elim cases [
+            inl hlt ↦ grind (elements, known.loop-k.invariant.4 j hlt)
+            | inr heq ↦
+                grind (elements, heq, t_eq, vcos, vsin, stc, mcl2
+                    , known.element-cos_tbl.is
+                    , known.element-sin_tbl.is
+                    , known.mul64-c.ensures.value
+                    , known.loop-t.invariant.1
+                    , known.mul64-imag_out.ensures.value)
+        ]
+    )
+
+pub fft_dif_in_place_base-in_bounds-sine_table {𝓁} : fft_dif_in_place_base-in_bounds-sine_table-goal {𝓁}
+fft_dif_in_place_base-in_bounds-sine_table known =
+    let p_lmx : 2 ^ ((known.args.log2_n - 1) - known.loop-stage.stage) ≤ 2 ^ 20 =
+        two-pow-le-two-pow ((known.args.log2_n - 1) - known.loop-stage.stage) 20 omega in
+    let p_lf : 2 ^ known.loop-stage.stage ≤ 2 ^ 20 =
+        two-pow-le-two-pow known.loop-stage.stage 20 omega in
+    let lmx_eq : known.lmx.result ≡ 2 ^ ((known.args.log2_n - 1) - known.loop-stage.stage) =
+        grind (p_lmx, known.lmx.is) in
+    let lf_eq : known.lf.result ≡ 2 ^ known.loop-stage.stage =
+        grind (p_lf, known.lf.is) in
+    let prod_lt : known.loop-i.i * 2 ^ known.loop-stage.stage < 2 ^ (known.args.log2_n - 1) =
+        mul-two-pow-lt-two-pow
+            ((known.args.log2_n - 1) - known.loop-stage.stage)
+            known.loop-stage.stage
+            (known.args.log2_n - 1)
+            known.loop-i.i
+            (grind only (lmx_eq, known.loop-i-test.is))
+            omega in
+    let k = known.args.log2_n - 2 in
+    let e1 : known.args.log2_n - 1 ≡ suc k = omega in
+    let e2 : known.args.log2_n ≡ suc (known.args.log2_n - 1) = omega in
+    let h_eq : 2 ^ (known.args.log2_n - 1) ≡ 2 ^ k * 2 = ap (λ x. 2 ^ x) e1 ∙ pow-suc 2 k in
+    let n_eq : 2 ^ known.args.log2_n ≡ 2 ^ (known.args.log2_n - 1) * 2 = ap (λ x. 2 ^ x) e2 ∙ pow-suc 2 (known.args.log2_n - 1) in
+    grind only (prod_lt, lf_eq, h_eq, n_eq, known.loop-i.invariant.1, known.requires.4)
+
+pub fft_dif_in_place_base-in_bounds-sine_table-2 {𝓁} : fft_dif_in_place_base-in_bounds-sine_table-2-goal {𝓁}
+fft_dif_in_place_base-in_bounds-sine_table-2 known =
+    let p_lmx : 2 ^ ((known.args.log2_n - 1) - known.loop-stage.stage) ≤ 2 ^ 20 =
+        two-pow-le-two-pow ((known.args.log2_n - 1) - known.loop-stage.stage) 20 omega in
+    let p_lf : 2 ^ known.loop-stage.stage ≤ 2 ^ 20 =
+        two-pow-le-two-pow known.loop-stage.stage 20 omega in
+    let p_q : 2 ^ (known.args.log2_n - 2) ≤ 2 ^ 20 =
+        two-pow-le-two-pow (known.args.log2_n - 2) 20 omega in
+    let lmx_eq : known.lmx.result ≡ 2 ^ ((known.args.log2_n - 1) - known.loop-stage.stage) =
+        grind (p_lmx, known.lmx.is) in
+    let lf_eq : known.lf.result ≡ 2 ^ known.loop-stage.stage =
+        grind (p_lf, known.lf.is) in
+    let q_eq : known.q.result ≡ 2 ^ (known.args.log2_n - 2) =
+        grind (p_q, known.q.is) in
+    let prod_lt : known.loop-i.i * 2 ^ known.loop-stage.stage < 2 ^ (known.args.log2_n - 1) =
+        mul-two-pow-lt-two-pow
+            ((known.args.log2_n - 1) - known.loop-stage.stage)
+            known.loop-stage.stage
+            (known.args.log2_n - 1)
+            known.loop-i.i
+            (grind only (lmx_eq, known.loop-i-test.is))
+            omega in
+    let k = known.args.log2_n - 2 in
+    let e1 : known.args.log2_n - 1 ≡ suc k = omega in
+    let e2 : known.args.log2_n ≡ suc (known.args.log2_n - 1) = omega in
+    let h_eq : 2 ^ (known.args.log2_n - 1) ≡ 2 ^ k * 2 = ap (λ x. 2 ^ x) e1 ∙ pow-suc 2 k in
+    let n_eq : 2 ^ known.args.log2_n ≡ 2 ^ (known.args.log2_n - 1) * 2 = ap (λ x. 2 ^ x) e2 ∙ pow-suc 2 (known.args.log2_n - 1) in
+    grind only (prod_lt, lf_eq, q_eq, h_eq, n_eq, known.loop-i.invariant.2, known.requires.4)

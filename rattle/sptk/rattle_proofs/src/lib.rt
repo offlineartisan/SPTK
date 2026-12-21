@@ -1,0 +1,372 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! C ABI bridge for proved `sp-nitech/SPTK` v4.4 kernels (`base` and AVX2 `opt`).
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sptk_rattle_autocorr_base(
+    waveform: &[f64],
+    num_order: usize,
+    out: &mut [f64],
+)
+    requires {
+        (num_order < length waveform.now)
+        × (num_order + 1 ≤ length out.old)
+    }
+    ensures { length out.new ≡ length out.old }
+{
+    sptk_base::autocorr_base(waveform, num_order, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sptk_rattle_autocorr_opt(
+    waveform: &[f64],
+    num_order: usize,
+    out: &mut [f64],
+)
+    requires {
+        (num_order < length waveform.now)
+        × (num_order + 1 ≤ length out.old)
+    }
+    ensures { length out.new ≡ length out.old }
+{
+    sptk_opt::autocorr_opt(waveform, num_order, out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sptk_rattle_levinson_base(
+    r: &[f64],
+    a: &mut [f64],
+    c: &mut [f64],
+) -> u32
+    requires {
+        (1 ≤ length r.now)
+        × (length a.old ≡ length r.now)
+        × (length c.old ≡ length r.now)
+    }
+    ensures {
+        (length a.new ≡ length a.old)
+        × (length c.new ≡ length c.old)
+        × (result ≤ 3)
+    }
+{
+    sptk_base::levinson_durbin_base(r, a, c)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sptk_rattle_levinson_opt(
+    r: &[f64],
+    a: &mut [f64],
+) -> u32
+    requires {
+        (1 ≤ length r.now)
+        × (length a.old ≡ length r.now)
+    }
+    ensures {
+        (length a.new ≡ length a.old)
+        × (result ≤ 3)
+    }
+{
+    sptk_opt::levinson_durbin_opt(r, a)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sptk_rattle_goertzel_base(
+    signals: &[f64],
+    cos_tbl: &[f64],
+    sin_tbl: &[f64],
+    real_out: &mut [f64],
+    imag_out: &mut [f64],
+)
+    requires {
+        (length cos_tbl.now ≡ length sin_tbl.now)
+        × (length real_out.old ≡ length cos_tbl.now)
+        × (length imag_out.old ≡ length cos_tbl.now)
+    }
+    ensures {
+        (length real_out.new ≡ length real_out.old)
+        × (length imag_out.new ≡ length imag_out.old)
+    }
+{
+    sptk_base::goertzel_bank_base(signals, cos_tbl, sin_tbl, real_out, imag_out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sptk_rattle_goertzel_opt(
+    signals: &[f64],
+    cos_tbl: &[f64],
+    sin_tbl: &[f64],
+    real_out: &mut [f64],
+    imag_out: &mut [f64],
+)
+    requires {
+        (length cos_tbl.now ≡ length sin_tbl.now)
+        × (length real_out.old ≡ length cos_tbl.now)
+        × (length imag_out.old ≡ length cos_tbl.now)
+    }
+    ensures {
+        (length real_out.new ≡ length real_out.old)
+        × (length imag_out.new ≡ length imag_out.old)
+    }
+{
+    sptk_opt::goertzel_bank_opt(signals, cos_tbl, sin_tbl, real_out, imag_out);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sptk_rattle_fft_base(
+    x: &mut [f64],
+    y: &mut [f64],
+    sine_table: &[f64],
+    log2_n: usize,
+)
+    requires {
+        (2 ≤ log2_n)
+        × (log2_n ≤ 20)
+        × (length x.old ≡ 2 ^ log2_n)
+        × (length y.old ≡ 2 ^ log2_n)
+        × (length sine_table.now ≥ 2 ^ log2_n - 2 ^ (log2_n - 2) + 1)
+    }
+    ensures {
+        (length x.new ≡ length x.old)
+        × (length y.new ≡ length y.old)
+    }
+{
+    sptk_base::fft_dif_in_place_base(x, y, sine_table, log2_n);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sptk_rattle_fft_opt(
+    x: &mut [f64],
+    y: &mut [f64],
+    stage_cos: &[f64],
+    stage_sin: &[f64],
+    br_a: &[usize],
+    br_b: &[usize],
+    log2_n: usize,
+)
+    requires {
+        (3 ≤ log2_n)
+        × (log2_n ≤ 20)
+        × (length x.old ≡ 2 ^ log2_n)
+        × (length y.old ≡ 2 ^ log2_n)
+        × (length stage_cos.now ≥ 2 ^ log2_n - 2)
+        × (length stage_sin.now ≥ 2 ^ log2_n - 2)
+        × (length br_a.now ≡ length br_b.now)
+        × (specs.sptk_indices_lt br_a.now (length br_a.now) (2 ^ log2_n))
+        × (specs.sptk_indices_lt br_b.now (length br_b.now) (2 ^ log2_n))
+    }
+    ensures {
+        (length x.new ≡ length x.old)
+        × (length y.new ≡ length y.old)
+    }
+{
+    sptk_opt::fft_dif_in_place_opt(x, y, stage_cos, stage_sin, br_a, br_b, log2_n);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sptk_rattle_dct_base(
+    re_in: &[f64],
+    im_in: &[f64],
+    cos_tbl: &[f64],
+    sin_tbl: &[f64],
+    fft_sin_tbl: &[f64],
+    re_out: &mut [f64],
+    im_out: &mut [f64],
+    buf_re: &mut [f64],
+    buf_im: &mut [f64],
+    log2_2n: usize,
+)
+    requires {
+        (2 ≤ log2_2n)
+        × (log2_2n ≤ 20)
+        × (length buf_re.old ≡ 2 ^ log2_2n)
+        × (length buf_im.old ≡ 2 ^ log2_2n)
+        × (length re_in.now ≡ 2 ^ (log2_2n - 1))
+        × (length im_in.now ≡ 2 ^ (log2_2n - 1))
+        × (length cos_tbl.now ≡ 2 ^ (log2_2n - 1))
+        × (length sin_tbl.now ≡ 2 ^ (log2_2n - 1))
+        × (length re_out.old ≡ 2 ^ (log2_2n - 1))
+        × (length im_out.old ≡ 2 ^ (log2_2n - 1))
+        × (length fft_sin_tbl.now ≥ 2 ^ log2_2n - 2 ^ (log2_2n - 2) + 1)
+    }
+    ensures {
+        (length re_out.new ≡ length re_out.old)
+        × (length im_out.new ≡ length im_out.old)
+        × (length buf_re.new ≡ length buf_re.old)
+        × (length buf_im.new ≡ length buf_im.old)
+    }
+{
+    sptk_base::dct_run_base(
+        re_in,
+        im_in,
+        cos_tbl,
+        sin_tbl,
+        fft_sin_tbl,
+        re_out,
+        im_out,
+        buf_re,
+        buf_im,
+        log2_2n,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sptk_rattle_dct_opt(
+    re_in: &[f64],
+    im_in: &[f64],
+    cos_tbl: &[f64],
+    sin_tbl: &[f64],
+    stage_cos: &[f64],
+    stage_sin: &[f64],
+    br_a: &[usize],
+    br_b: &[usize],
+    re_out: &mut [f64],
+    im_out: &mut [f64],
+    buf_re: &mut [f64],
+    buf_im: &mut [f64],
+    log2_2n: usize,
+)
+    requires {
+        (3 ≤ log2_2n)
+        × (log2_2n ≤ 20)
+        × (length buf_re.old ≡ 2 ^ log2_2n)
+        × (length buf_im.old ≡ 2 ^ log2_2n)
+        × (length re_in.now ≡ 2 ^ (log2_2n - 1))
+        × (length im_in.now ≡ 2 ^ (log2_2n - 1))
+        × (length cos_tbl.now ≡ 2 ^ (log2_2n - 1))
+        × (length sin_tbl.now ≡ 2 ^ (log2_2n - 1))
+        × (length re_out.old ≡ 2 ^ (log2_2n - 1))
+        × (length im_out.old ≡ 2 ^ (log2_2n - 1))
+        × (length stage_cos.now ≥ 2 ^ log2_2n - 2)
+        × (length stage_sin.now ≥ 2 ^ log2_2n - 2)
+        × (length br_a.now ≡ length br_b.now)
+        × (specs.sptk_indices_lt br_a.now (length br_a.now) (2 ^ log2_2n))
+        × (specs.sptk_indices_lt br_b.now (length br_b.now) (2 ^ log2_2n))
+    }
+    ensures {
+        (length re_out.new ≡ length re_out.old)
+        × (length im_out.new ≡ length im_out.old)
+        × (length buf_re.new ≡ length buf_re.old)
+        × (length buf_im.new ≡ length buf_im.old)
+    }
+{
+    sptk_opt::dct_run_opt(
+        re_in,
+        im_in,
+        cos_tbl,
+        sin_tbl,
+        stage_cos,
+        stage_sin,
+        br_a,
+        br_b,
+        re_out,
+        im_out,
+        buf_re,
+        buf_im,
+        log2_2n,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sptk_rattle_idct_base(
+    re_in: &[f64],
+    im_in: &[f64],
+    cos_tbl: &[f64],
+    sin_tbl: &[f64],
+    fft_sin_tbl: &[f64],
+    re_out: &mut [f64],
+    im_out: &mut [f64],
+    buf_re: &mut [f64],
+    buf_im: &mut [f64],
+    log2_2n: usize,
+)
+    requires {
+        (2 ≤ log2_2n)
+        × (log2_2n ≤ 20)
+        × (length buf_re.old ≡ 2 ^ log2_2n)
+        × (length buf_im.old ≡ 2 ^ log2_2n)
+        × (length re_in.now ≡ 2 ^ (log2_2n - 1))
+        × (length im_in.now ≡ 2 ^ (log2_2n - 1))
+        × (length cos_tbl.now ≡ 2 ^ log2_2n)
+        × (length sin_tbl.now ≡ 2 ^ log2_2n)
+        × (length re_out.old ≡ 2 ^ (log2_2n - 1))
+        × (length im_out.old ≡ 2 ^ (log2_2n - 1))
+        × (length fft_sin_tbl.now ≥ 2 ^ log2_2n - 2 ^ (log2_2n - 2) + 1)
+    }
+    ensures {
+        (length re_out.new ≡ length re_out.old)
+        × (length im_out.new ≡ length im_out.old)
+        × (length buf_re.new ≡ length buf_re.old)
+        × (length buf_im.new ≡ length buf_im.old)
+    }
+{
+    sptk_base::idct_run_base(
+        re_in,
+        im_in,
+        cos_tbl,
+        sin_tbl,
+        fft_sin_tbl,
+        re_out,
+        im_out,
+        buf_re,
+        buf_im,
+        log2_2n,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sptk_rattle_idct_opt(
+    re_in: &[f64],
+    im_in: &[f64],
+    cos_tbl: &[f64],
+    sin_tbl: &[f64],
+    stage_cos: &[f64],
+    stage_sin: &[f64],
+    br_a: &[usize],
+    br_b: &[usize],
+    re_out: &mut [f64],
+    im_out: &mut [f64],
+    buf_re: &mut [f64],
+    buf_im: &mut [f64],
+    log2_2n: usize,
+)
+    requires {
+        (3 ≤ log2_2n)
+        × (log2_2n ≤ 20)
+        × (length buf_re.old ≡ 2 ^ log2_2n)
+        × (length buf_im.old ≡ 2 ^ log2_2n)
+        × (length re_in.now ≡ 2 ^ (log2_2n - 1))
+        × (length im_in.now ≡ 2 ^ (log2_2n - 1))
+        × (length cos_tbl.now ≡ 2 ^ log2_2n)
+        × (length sin_tbl.now ≡ 2 ^ log2_2n)
+        × (length re_out.old ≡ 2 ^ (log2_2n - 1))
+        × (length im_out.old ≡ 2 ^ (log2_2n - 1))
+        × (length stage_cos.now ≥ 2 ^ log2_2n - 2)
+        × (length stage_sin.now ≥ 2 ^ log2_2n - 2)
+        × (length br_a.now ≡ length br_b.now)
+        × (specs.sptk_indices_lt br_a.now (length br_a.now) (2 ^ log2_2n))
+        × (specs.sptk_indices_lt br_b.now (length br_b.now) (2 ^ log2_2n))
+    }
+    ensures {
+        (length re_out.new ≡ length re_out.old)
+        × (length im_out.new ≡ length im_out.old)
+        × (length buf_re.new ≡ length buf_re.old)
+        × (length buf_im.new ≡ length buf_im.old)
+    }
+{
+    sptk_opt::idct_run_opt(
+        re_in,
+        im_in,
+        cos_tbl,
+        sin_tbl,
+        stage_cos,
+        stage_sin,
+        br_a,
+        br_b,
+        re_out,
+        im_out,
+        buf_re,
+        buf_im,
+        log2_2n,
+    );
+}

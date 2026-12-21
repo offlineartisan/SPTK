@@ -1,0 +1,16 @@
+{
+  "slug": "sptk",
+  "repo": "https://github.com/sp-nitech/SPTK",
+  "upstream_commit": "6b9fc1c608927ddfe36b374f543f160f1c58017d",
+  "license": "Apache-2.0",
+  "compiler": "g++ (GCC) 16.2.1 20260810",
+  "flags": "-std=c++17 -O2 -fno-fast-math -ffp-contract=off -lm",
+  "driver": "oracle/gen_oracle.cpp",
+  "contract": "Regime B (0 ULP bit-exact IEEE-754 binary64 parity vs SPTK v4.4 C++ sources)",
+  "fixtures": [
+    "WaveformToAutocorrelation + LevinsonDurbinRecursion (frame=1024, order=32 & 64)",
+    "GoertzelAnalysis (16 frequencies, signal_len=2048, sr=16000, fft=2048)",
+    "FastFourierTransform (radix-2 DIF complex f64, N=512 & N=1024)",
+    "DiscreteCosineTransform & InverseDiscreteCosineTransform (N=256 & N=512, plus N=64 zero/silence)"
+  ]
+}

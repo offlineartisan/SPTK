@@ -1,0 +1,3 @@
+-- Re-export SPTK specs for bridge contracts.
+
+pub from Rattle.sptk_base.specs use sptk_indices_lt

@@ -1,0 +1,176 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌≤◌
+from Rattle.sptk_opt.crate.given use
+    autocorr_opt-given, dct_run_opt-given, fft_dif_in_place_opt-given,
+    goertzel_bank_opt-given, idct_run_opt-given, levinson_durbin_opt-given
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub goertzel_bank_opt {𝓁} : goertzel_bank_opt-given {𝓁, _}
+goertzel_bank_opt = record {
+  loop-k = λ now.
+    (now.k ≤ now.table_size)
+    × (length now.real_out.old ≡ length now.args.real_out.old)
+    × (length now.imag_out.old ≡ length now.args.imag_out.old);
+  loop-k-measure = λ now. now.table_size - now.k;
+  loop-t = λ now. now.t ≤ now.sig_len;
+  loop-t-measure = λ now. now.sig_len - now.t;
+  loop-k4 = λ now.
+    (now.k4 ≤ now.table_size)
+    × (length now.real_out.old ≡ length now.args.real_out.old)
+    × (length now.imag_out.old ≡ length now.args.imag_out.old);
+  loop-k4-measure = λ now. now.table_size - now.k4;
+  loop-t4 = λ now. now.t4 ≤ now.sig_len;
+  loop-t4-measure = λ now. now.sig_len - now.t4;
+  loop-kt = λ now.
+    (now.kt ≤ now.table_size)
+    × (length now.real_out.old ≡ length now.args.real_out.old)
+    × (length now.imag_out.old ≡ length now.args.imag_out.old);
+  loop-kt-measure = λ now. now.table_size - now.kt;
+  loop-tt = λ now. now.tt ≤ now.sig_len;
+  loop-tt-measure = λ now. now.sig_len - now.tt;
+}
+
+abbrev pub autocorr_opt {𝓁} : autocorr_opt-given {𝓁, _}
+autocorr_opt = record {
+  loop-m = λ now.
+    (now.m ≤ now.n_lags)
+    × (length now.out.old ≡ length now.args.out.old);
+  loop-m-measure = λ now. now.n_lags - now.m;
+  loop-l = λ now. now.l ≤ now.common;
+  loop-l-measure = λ now. now.common - now.l;
+  loop-j = λ now.
+    (now.j ≤ 15)
+    × (length now.out.old ≡ length now.args.out.old);
+  loop-j-measure = λ now. 15 - now.j;
+  loop-lt = λ now.
+    (now.common ≤ now.lt)
+    × (now.lt ≤ now.limit);
+  loop-lt-measure = λ now. now.limit - now.lt;
+  loop-m4 = λ now.
+    (now.m4 ≤ now.n_lags)
+    × (length now.out.old ≡ length now.args.out.old);
+  loop-m4-measure = λ now. now.n_lags - now.m4;
+  loop-l4 = λ now. now.l4 ≤ now.common4;
+  loop-l4-measure = λ now. now.common4 - now.l4;
+  loop-j4 = λ now.
+    (now.j4 ≤ 3)
+    × (length now.out.old ≡ length now.args.out.old);
+  loop-j4-measure = λ now. 3 - now.j4;
+  loop-lt4 = λ now.
+    (now.common4 ≤ now.lt4)
+    × (now.lt4 ≤ now.limit);
+  loop-lt4-measure = λ now. now.limit - now.lt4;
+  loop-mt = λ now.
+    (now.mt ≤ now.n_lags)
+    × (length now.out.old ≡ length now.args.out.old);
+  loop-mt-measure = λ now. now.n_lags - now.mt;
+  loop-l_s = λ now. now.l_s ≤ now.limit;
+  loop-l_s-measure = λ now. now.limit - now.l_s;
+}
+
+abbrev pub levinson_durbin_opt {𝓁} : levinson_durbin_opt-given {𝓁, _}
+levinson_durbin_opt = record {
+  loop-i = λ now.
+    (1 ≤ now.i)
+    × (now.i ≤ now.length)
+    × (now.is_stable ≤ 1)
+    × (length now.a.old ≡ length now.args.a.old);
+  loop-i-measure = λ now. now.length - now.i;
+  loop-j = λ now.
+    (1 ≤ now.j)
+    × (now.j ≤ now.i);
+  loop-j-measure = λ now. now.i - now.j;
+  loop-jp = λ now.
+    (1 ≤ now.jp)
+    × (now.jp ≤ now.pair_limit)
+    × (length now.a.old ≡ length now.args.a.old);
+  loop-jp-measure = λ now. now.pair_limit - now.jp;
+  loop-jt = λ now.
+    (1 ≤ now.jt)
+    × (now.jt ≤ now.pair_limit)
+    × (length now.a.old ≡ length now.args.a.old);
+  loop-jt-measure = λ now. now.pair_limit - now.jt;
+}
+
+abbrev pub fft_dif_in_place_opt {𝓁} : fft_dif_in_place_opt-given {𝓁, _}
+fft_dif_in_place_opt = record {
+  loop-stage = λ now.
+    (now.stage ≤ now.simd_stages)
+    × (now.lmx ≡ 2 ^ ((now.args.log2_n - 1) - now.stage))
+    × (now.tw_off + 2 * now.lmx ≡ now.n)
+    × (length now.x.old ≡ now.n)
+    × (length now.y.old ≡ now.n);
+  loop-stage-measure = λ now. now.simd_stages - now.stage;
+  loop-blk = λ now.
+    (now.blk ≤ now.n)
+    × (length now.x.old ≡ now.n)
+    × (length now.y.old ≡ now.n);
+  loop-blk-measure = λ now. now.n - now.blk;
+  loop-i = λ now.
+    (now.i ≤ now.lmx)
+    × (length now.x.old ≡ now.n)
+    × (length now.y.old ≡ now.n);
+  loop-i-measure = λ now. now.lmx - now.i;
+  loop-blk2 = λ now.
+    (now.blk2 ≤ now.n)
+    × (length now.x.old ≡ now.n)
+    × (length now.y.old ≡ now.n);
+  loop-blk2-measure = λ now. now.n - now.blk2;
+  loop-sw = λ now.
+    (now.sw ≤ now.n_swaps)
+    × (length now.x.old ≡ now.n)
+    × (length now.y.old ≡ now.n);
+  loop-sw-measure = λ now. now.n_swaps - now.sw;
+}
+
+abbrev pub dct_run_opt {𝓁} : dct_run_opt-given {𝓁, _}
+dct_run_opt = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (length now.buf_re.old ≡ length now.args.buf_re.old)
+    × (length now.buf_im.old ≡ length now.args.buf_im.old);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-j = λ now.
+    (now.j ≤ now.n)
+    × (length now.re_out.old ≡ length now.args.re_out.old)
+    × (length now.im_out.old ≡ length now.args.im_out.old);
+  loop-j-measure = λ now. now.n - now.j;
+  loop-jt = λ now.
+    (now.jt ≤ now.n)
+    × (length now.re_out.old ≡ length now.args.re_out.old)
+    × (length now.im_out.old ≡ length now.args.im_out.old);
+  loop-jt-measure = λ now. now.n - now.jt;
+}
+
+abbrev pub idct_run_opt {𝓁} : idct_run_opt-given {𝓁, _}
+idct_run_opt = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (length now.buf_re.old ≡ length now.args.buf_re.old)
+    × (length now.buf_im.old ≡ length now.args.buf_im.old);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-it = λ now.
+    (now.it ≤ now.n)
+    × (length now.buf_re.old ≡ length now.args.buf_re.old)
+    × (length now.buf_im.old ≡ length now.args.buf_im.old);
+  loop-it-measure = λ now. now.n - now.it;
+  loop-m = λ now.
+    (1 ≤ now.m)
+    × (now.m ≤ now.n)
+    × (length now.buf_re.old ≡ length now.args.buf_re.old)
+    × (length now.buf_im.old ≡ length now.args.buf_im.old);
+  loop-m-measure = λ now. now.n - now.m;
+  loop-j = λ now.
+    (now.j ≤ now.n)
+    × (length now.re_out.old ≡ length now.args.re_out.old)
+    × (length now.im_out.old ≡ length now.args.im_out.old);
+  loop-j-measure = λ now. now.n - now.j;
+  loop-jt = λ now.
+    (now.jt ≤ now.n)
+    × (length now.re_out.old ≡ length now.args.re_out.old)
+    × (length now.im_out.old ≡ length now.args.im_out.old);
+  loop-jt-measure = λ now. now.n - now.jt;
+}

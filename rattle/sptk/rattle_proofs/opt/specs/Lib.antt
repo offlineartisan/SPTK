@@ -1,0 +1,7 @@
+-- Re-export shared SPTK Regime B specs from `sptk_base` and `dsp_core`.
+
+pub from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64
+pub from Rattle.sptk_base.specs use
+    sptk_ac_sum, sptk_dct_twiddle_im64, sptk_dct_twiddle_re64, sptk_fft_bfly64,
+    sptk_goertzel_final_im, sptk_goertzel_final_re, sptk_goertzel_im64, sptk_goertzel_re64,
+    sptk_goertzel_state, sptk_goertzel_step64, sptk_indices_lt, sptk_two64, sptk_zero64

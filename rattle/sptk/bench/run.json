@@ -1,0 +1,59 @@
+{
+  "slug": "sptk",
+  "rounds": 15,
+  "seed": 20261221,
+  "cpu": 0,
+  "machine": "x86_64",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "git_head": "6d4a68560",
+  "summary": {
+    "autocorr_1024_o64": {
+      "orig_us": 40.8,
+      "rattle_opt_us": 4.88,
+      "backport_us": 9.01,
+      "rattle_speedup": 8.360655737704917,
+      "backport_speedup": 4.528301886792453,
+      "capture_pct": 88.50222717149222
+    },
+    "levinson_o64": {
+      "orig_us": 2.83,
+      "rattle_opt_us": 2.01,
+      "backport_us": 2.37,
+      "rattle_speedup": 1.4079601990049753,
+      "backport_speedup": 1.1940928270042195,
+      "capture_pct": 56.09756097560973
+    },
+    "goertzel_2048x16": {
+      "orig_us": 61.71,
+      "rattle_opt_us": 4.07,
+      "backport_us": 18.96,
+      "rattle_speedup": 15.162162162162161,
+      "backport_speedup": 3.2547468354430378,
+      "capture_pct": 74.16724496877168
+    },
+    "fft_1024": {
+      "orig_us": 11.15,
+      "rattle_opt_us": 5.04,
+      "backport_us": 9.39,
+      "rattle_speedup": 2.2123015873015874,
+      "backport_speedup": 1.187433439829606,
+      "capture_pct": 28.80523731587561
+    },
+    "dct_idct_512": {
+      "orig_us": 22.32,
+      "rattle_opt_us": 10.71,
+      "backport_us": 16.91,
+      "rattle_speedup": 2.084033613445378,
+      "backport_speedup": 1.3199290360733293,
+      "capture_pct": 46.59776055124893
+    },
+    "end_to_end_sum": {
+      "orig_us": 142.04,
+      "rattle_opt_us": 26.72,
+      "backport_us": 54.49,
+      "rattle_speedup": 5.315868263473054,
+      "backport_speedup": 2.606716828775922,
+      "capture_pct": 75.91918140825527
+    }
+  }
+}

@@ -1,0 +1,149 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.sptk_base.crate.given use
+    autocorr_base-given, dct_run_base-given, fft_dif_in_place_base-given,
+    goertzel_bank_base-given, idct_run_base-given, levinson_durbin_base-given
+from Rattle.sptk_base.specs use
+    clane_f64, lane_f64, sptk_ac_sum, sptk_goertzel_final_im, sptk_goertzel_final_re,
+    sptk_goertzel_state
+from RattleIeee.Float use canonicalize
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub autocorr_base {𝓁} : autocorr_base-given {𝓁, _}
+autocorr_base = record {
+  loop-m = λ now.
+    (now.m ≤ now.n_lags)
+    × (length now.out.old ≡ length now.args.out.old)
+    × ((k : ℕ) → k < now.m →
+        clane_f64 now.out.old k
+        ≡ sptk_ac_sum now.args.waveform.now k (now.frame_len - k));
+  loop-m-measure = λ now. now.n_lags - now.m;
+  loop-l = λ now.
+    (now.l ≤ now.limit)
+    × (canonicalize now.sum ≡ sptk_ac_sum now.args.waveform.now now.m now.l);
+  loop-l-measure = λ now. now.limit - now.l;
+}
+
+abbrev pub levinson_durbin_base {𝓁} : levinson_durbin_base-given {𝓁, _}
+levinson_durbin_base = record {
+  loop-i = λ now.
+    (1 ≤ now.i)
+    × (now.i ≤ now.length)
+    × (now.is_stable ≤ 1)
+    × (length now.a.old ≡ length now.args.a.old)
+    × (length now.c.old ≡ length now.args.c.old);
+  loop-i-measure = λ now. now.length - now.i;
+  loop-j = λ now.
+    (1 ≤ now.j)
+    × (now.j ≤ now.i);
+  loop-j-measure = λ now. now.i - now.j;
+  loop-j2 = λ now.
+    (1 ≤ now.j2)
+    × (now.j2 ≤ now.i)
+    × (length now.a.old ≡ length now.args.a.old);
+  loop-j2-measure = λ now. now.i - now.j2;
+  loop-cp = λ now.
+    (now.cp ≤ now.i + 1)
+    × (length now.c.old ≡ length now.args.c.old);
+  loop-cp-measure = λ now. now.i + 1 - now.cp;
+}
+
+abbrev pub goertzel_bank_base {𝓁} : goertzel_bank_base-given {𝓁, _}
+goertzel_bank_base = record {
+  loop-k = λ now.
+    (now.k ≤ now.table_size)
+    × (length now.real_out.old ≡ length now.args.real_out.old)
+    × (length now.imag_out.old ≡ length now.args.imag_out.old)
+    × ((j : ℕ) → j < now.k →
+        clane_f64 now.real_out.old j
+        ≡ sptk_goertzel_final_re now.args.signals.now (lane_f64 now.args.cos_tbl.now j) now.sig_len)
+    × ((j : ℕ) → j < now.k →
+        clane_f64 now.imag_out.old j
+        ≡ sptk_goertzel_final_im now.args.signals.now (lane_f64 now.args.cos_tbl.now j) (lane_f64 now.args.sin_tbl.now j) now.sig_len);
+  loop-k-measure = λ now. now.table_size - now.k;
+  loop-t = λ now.
+    (now.t ≤ now.sig_len)
+    × (canonicalize now.s1 ≡ (sptk_goertzel_state now.args.signals.now now.c now.t).0)
+    × (canonicalize now.s2 ≡ (sptk_goertzel_state now.args.signals.now now.c now.t).1);
+  loop-t-measure = λ now. now.sig_len - now.t;
+}
+
+abbrev pub fft_dif_in_place_base {𝓁} : fft_dif_in_place_base-given {𝓁, _}
+fft_dif_in_place_base = record {
+  loop-stage = λ now.
+    (now.stage ≤ now.stages)
+    × (length now.x.old ≡ now.n)
+    × (length now.y.old ≡ now.n);
+  loop-stage-measure = λ now. now.stages - now.stage;
+  loop-i = λ now.
+    (now.i ≤ now.lmx)
+    × (now.sin_idx ≡ now.i * now.lf)
+    × (now.cos_idx ≡ now.q + now.i * now.lf)
+    × (length now.x.old ≡ now.n)
+    × (length now.y.old ≡ now.n);
+  loop-i-measure = λ now. now.lmx - now.i;
+  loop-li = λ now.
+    (now.idx + now.lix ≡ now.li + now.i)
+    × (now.lix ≤ now.li)
+    × (now.li ≤ now.n + now.lix)
+    × (length now.x.old ≡ now.n)
+    × (length now.y.old ≡ now.n);
+  loop-li-measure = λ now. now.n + now.lix - now.li;
+  loop-k = λ now.
+    (now.k ≤ now.half)
+    × (length now.x.old ≡ now.n)
+    × (length now.y.old ≡ now.n);
+  loop-k-measure = λ now. now.half - now.k;
+  loop-idx_br = λ now.
+    (now.idx_br ≤ now.br_end)
+    × (now.j ≤ now.n)
+    × (length now.x.old ≡ now.n)
+    × (length now.y.old ≡ now.n);
+  loop-idx_br-measure = λ now. now.br_end - now.idx_br;
+  loop-li-2 = λ now.
+    (now.li ≤ now.half)
+    × (now.j ≤ now.n);
+  loop-li-2-measure = λ now. now.li;
+}
+
+abbrev pub dct_run_base {𝓁} : dct_run_base-given {𝓁, _}
+dct_run_base = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (length now.buf_re.old ≡ length now.args.buf_re.old)
+    × (length now.buf_im.old ≡ length now.args.buf_im.old);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-j = λ now.
+    (now.j ≤ now.n)
+    × (length now.re_out.old ≡ length now.args.re_out.old)
+    × (length now.im_out.old ≡ length now.args.im_out.old);
+  loop-j-measure = λ now. now.n - now.j;
+}
+
+abbrev pub idct_run_base {𝓁} : idct_run_base-given {𝓁, _}
+idct_run_base = record {
+  loop-i = λ now.
+    (now.i ≤ now.n)
+    × (length now.buf_re.old ≡ length now.args.buf_re.old)
+    × (length now.buf_im.old ≡ length now.args.buf_im.old);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-m = λ now.
+    (1 ≤ now.m)
+    × (now.m ≤ now.n)
+    × (length now.buf_re.old ≡ length now.args.buf_re.old)
+    × (length now.buf_im.old ≡ length now.args.buf_im.old);
+  loop-m-measure = λ now. now.n - now.m;
+  loop-t = λ now.
+    (now.t ≤ now.dft_n)
+    × (length now.buf_re.old ≡ length now.args.buf_re.old)
+    × (length now.buf_im.old ≡ length now.args.buf_im.old);
+  loop-t-measure = λ now. now.dft_n - now.t;
+  loop-j = λ now.
+    (now.j ≤ now.n)
+    × (length now.re_out.old ≡ length now.args.re_out.old)
+    × (length now.im_out.old ≡ length now.args.im_out.old);
+  loop-j-measure = λ now. now.n - now.j;
+}

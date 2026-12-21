@@ -1,0 +1,76 @@
+-- Regime B (0 ULP bit-exact IEEE-754 binary64) specifications for `sp-nitech/SPTK` v4.4.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64
+from RattleIeee.Arithmetic use add, mul, sqrt, sub
+from RattleIeee.Bits use of_bits
+from RattleIeee.Float use Float, binary64
+from native.List use get_or, length
+from std.List use List
+
+pub from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64
+
+-- Exact binary64 zero (+0.0).
+abbrev pub sptk_zero64 : Float
+sptk_zero64 = of_bits binary64 0
+
+-- Exact binary64 2.0 (0x4000_0000_0000_0000 = 4611686018427387904).
+abbrev pub sptk_two64 : Float
+sptk_two64 = of_bits binary64 4611686018427387904
+
+-- Exact left-to-right binary64 autocorrelation sum for lag `m` over `k` samples.
+abbrev pub sptk_ac_sum : List Float → ℕ → ℕ → Float
+sptk_ac_sum _ _ zero = sptk_zero64
+sptk_ac_sum w m (suc l) =
+    add binary64 (sptk_ac_sum w m l) (mul binary64 (lane_f64 w l) (lane_f64 w (l + m)))
+
+-- Exact single Goertzel recurrence step: s0 = (xt + c * s1) - s2.
+abbrev pub sptk_goertzel_step64 : Float → Float → Float → Float → Float
+sptk_goertzel_step64 xt c s1 s2 =
+    sub binary64 (add binary64 xt (mul binary64 c s1)) s2
+
+-- Exact Goertzel recurrence state `(s1, s2)` after `t` samples.
+abbrev pub sptk_goertzel_state : List Float → Float → ℕ → Float × Float
+sptk_goertzel_state _ _ zero = (sptk_zero64, sptk_zero64)
+sptk_goertzel_state sigs c (suc t) =
+    let prev = sptk_goertzel_state sigs c t in
+    (sptk_goertzel_step64 (lane_f64 sigs t) c prev.0 prev.1, prev.0)
+
+-- Exact Goertzel final real & imaginary projection.
+abbrev pub sptk_goertzel_re64 : Float → Float → Float → Float
+sptk_goertzel_re64 s1 s2 cos_k = sub binary64 (mul binary64 s1 cos_k) s2
+
+abbrev pub sptk_goertzel_im64 : Float → Float → Float
+sptk_goertzel_im64 s1 sin_k = mul binary64 s1 sin_k
+
+abbrev pub sptk_goertzel_final_re : List Float → Float → ℕ → Float
+sptk_goertzel_final_re sigs cos_k len =
+    let st = sptk_goertzel_state sigs (mul binary64 sptk_two64 cos_k) len in
+    sptk_goertzel_re64 st.0 st.1 cos_k
+
+abbrev pub sptk_goertzel_final_im : List Float → Float → Float → ℕ → Float
+sptk_goertzel_final_im sigs cos_k sin_k len =
+    let st = sptk_goertzel_state sigs (mul binary64 sptk_two64 cos_k) len in
+    sptk_goertzel_im64 st.0 sin_k
+
+-- Exact radix-2 DIF FFT butterfly (returns x0', y0', x1', y1').
+abbrev pub sptk_fft_bfly64 : Float → Float → Float → Float → Float → Float → Float × Float × Float × Float
+sptk_fft_bfly64 x0 y0 x1 y1 cosp sinp =
+    let t1 = sub binary64 x0 x1 in
+    let t2 = sub binary64 y0 y1 in
+    ( add binary64 x0 x1
+    , add binary64 y0 y1
+    , add binary64 (mul binary64 cosp t1) (mul binary64 sinp t2)
+    , sub binary64 (mul binary64 cosp t2) (mul binary64 sinp t1)
+    )
+
+-- Exact DCT/IDCT complex twiddle multiply: (re*cos - im*sin, re*sin + im*cos).
+abbrev pub sptk_dct_twiddle_re64 : Float → Float → Float → Float → Float
+sptk_dct_twiddle_re64 re im c s = sub binary64 (mul binary64 re c) (mul binary64 im s)
+
+abbrev pub sptk_dct_twiddle_im64 : Float → Float → Float → Float → Float
+sptk_dct_twiddle_im64 re im c s = add binary64 (mul binary64 re s) (mul binary64 im c)
+
+-- Bit-reversal swap table validity predicate: all entries strictly < n.
+abbrev pub sptk_indices_lt : List ℕ → ℕ → ℕ → Type 0
+sptk_indices_lt xs len n = (k : ℕ) → k < len → get_or xs k 0 < n

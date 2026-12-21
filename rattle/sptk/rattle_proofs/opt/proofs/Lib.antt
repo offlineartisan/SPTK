@@ -1,0 +1,99 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements, with_powers
+from Rattle.core.specs.Lemmas.Numbers.Simd use lanes
+from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64
+from Rattle.dsp_core.specs.Lemmas.Canon use add-canon-l, add-canon-r, canon, mul-canon-l, mul-canon-r, sub-canon-l, sub-canon-r
+from Rattle.dsp_core.specs.Lemmas.SimdLanes64 use
+    simd_add64_cc, simd_add64_rc, simd_mul64, simd_op64, simd_sub64_cc
+from Rattle.sptk_opt.crate.needs use
+    autocorr_mac_f64x4-returns-goal, dct_twiddle_f64x4-returns-goal,
+    fft_bfly_f64x4-returns-goal, fft_dif_in_place_opt-loop-stage-preserved-goal,
+    fft_dif_in_place_opt-prove-2-goal, fft_dif_in_place_opt-prove-goal,
+    goertzel_finish_f64x4-returns-goal, goertzel_step_f64x4-returns-goal
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Float use binary64
+from native.Bits use two-pow-le-two-pow
+from native.List use elements, get_elem?-eq-get_or, length-set
+from native.Nat use pow-suc
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements, with_powers, auto, canon, lanes, length-set)
+
+pub goertzel_step_f64x4-returns {𝓁} : goertzel_step_f64x4-returns-goal {𝓁}
+goertzel_step_f64x4-returns known l lt =
+    let hp = simd_mul64 known.args.c known.args.s1 known.mul-p.result l known.mul-p.ensures.value omega omega in
+    let ha = simd_add64_rc known.args.xt known.mul-p.result known.add-a.result l known.add-a.ensures.value omega omega in
+    let hs = simd_op64 (sub binary64) known.add-a.result known.args.s2 known.sub-s0.result l known.sub-s0.ensures.value omega omega in
+    let scl = sub-canon-l binary64 (lane_f64 known.add-a.result l) (lane_f64 known.args.s2 l) in
+    (grind_qf only (hp, ha, hs, scl), refl)
+
+pub goertzel_finish_f64x4-returns {𝓁} : goertzel_finish_f64x4-returns-goal {𝓁}
+goertzel_finish_f64x4-returns known l lt =
+    let hp = simd_mul64 known.args.s1 known.args.cos_v known.mul-p.result l known.mul-p.ensures.value omega omega in
+    let hre = simd_op64 (sub binary64) known.mul-p.result known.args.s2 known.sub-re.result l known.sub-re.ensures.value omega omega in
+    let scl = sub-canon-l binary64 (lane_f64 known.mul-p.result l) (lane_f64 known.args.s2 l) in
+    let him = simd_mul64 known.args.s1 known.args.sin_v known.mul-im.result l known.mul-im.ensures.value omega omega in
+    (grind_qf only (hp, hre, scl), him)
+
+pub autocorr_mac_f64x4-returns {𝓁} : autocorr_mac_f64x4-returns-goal {𝓁}
+autocorr_mac_f64x4-returns known l lt =
+    let hp = simd_mul64 known.args.wl known.args.wlag known.mul-prod.result l known.mul-prod.ensures.value omega omega in
+    let ha = simd_add64_rc known.args.acc known.mul-prod.result known.add.result l known.add.ensures.value omega omega in
+    grind_qf only (hp, ha)
+
+pub fft_bfly_f64x4-returns {𝓁} : fft_bfly_f64x4-returns-goal {𝓁}
+fft_bfly_f64x4-returns known l lt =
+    let ht1 = simd_op64 (sub binary64) known.args.x0 known.args.x1 known.sub-t1.result l known.sub-t1.ensures.value omega omega in
+    let ht2 = simd_op64 (sub binary64) known.args.y0 known.args.y1 known.sub-t2.result l known.sub-t2.ensures.value omega omega in
+    let hnx0 = simd_op64 (add binary64) known.args.x0 known.args.x1 known.add-nx0.result l known.add-nx0.ensures.value omega omega in
+    let hny0 = simd_op64 (add binary64) known.args.y0 known.args.y1 known.add-ny0.result l known.add-ny0.ensures.value omega omega in
+    let hp1 = simd_mul64 known.args.cosp known.sub-t1.result known.mul-p1.result l known.mul-p1.ensures.value omega omega in
+    let hp2 = simd_mul64 known.args.sinp known.sub-t2.result known.mul-p2.result l known.mul-p2.ensures.value omega omega in
+    let hnx1 = simd_add64_cc known.mul-p1.result known.mul-p2.result known.add-nx1.result l known.add-nx1.ensures.value omega omega in
+    let hq1 = simd_mul64 known.args.cosp known.sub-t2.result known.mul-q1.result l known.mul-q1.ensures.value omega omega in
+    let hq2 = simd_mul64 known.args.sinp known.sub-t1.result known.mul-q2.result l known.mul-q2.ensures.value omega omega in
+    let hny1 = simd_sub64_cc known.mul-q1.result known.mul-q2.result known.sub-ny1.result l known.sub-ny1.ensures.value omega omega in
+    let mr1 = mul-canon-r binary64 (lane_f64 known.args.cosp l) (lane_f64 known.sub-t1.result l) in
+    let mr2 = mul-canon-r binary64 (lane_f64 known.args.sinp l) (lane_f64 known.sub-t2.result l) in
+    let mr3 = mul-canon-r binary64 (lane_f64 known.args.cosp l) (lane_f64 known.sub-t2.result l) in
+    let mr4 = mul-canon-r binary64 (lane_f64 known.args.sinp l) (lane_f64 known.sub-t1.result l) in
+    grind_qf only (ht1, ht2, hnx0, hny0, hp1, hp2, hnx1, hq1, hq2, hny1, mr1, mr2, mr3, mr4)
+
+pub dct_twiddle_f64x4-returns {𝓁} : dct_twiddle_f64x4-returns-goal {𝓁}
+dct_twiddle_f64x4-returns known l lt =
+    let hp1 = simd_mul64 known.args.re known.args.c known.mul-p1.result l known.mul-p1.ensures.value omega omega in
+    let hp2 = simd_mul64 known.args.im known.args.s known.mul-p2.result l known.mul-p2.ensures.value omega omega in
+    let hor = simd_sub64_cc known.mul-p1.result known.mul-p2.result known.sub-or.result l known.sub-or.ensures.value omega omega in
+    let hq1 = simd_mul64 known.args.re known.args.s known.mul-q1.result l known.mul-q1.ensures.value omega omega in
+    let hq2 = simd_mul64 known.args.im known.args.c known.mul-q2.result l known.mul-q2.ensures.value omega omega in
+    let hoi = simd_add64_cc known.mul-q1.result known.mul-q2.result known.add-oi.result l known.add-oi.ensures.value omega omega in
+    (grind_qf only (hp1, hp2, hor), grind_qf only (hq1, hq2, hoi))
+
+pub fft_dif_in_place_opt-loop-stage-preserved {𝓁} : fft_dif_in_place_opt-loop-stage-preserved-goal {𝓁}
+fft_dif_in_place_opt-loop-stage-preserved known =
+    let nxt = (known.args.log2_n - 1) - known.stage.result in
+    let e_exp : (known.args.log2_n - 1) - known.loop-stage.stage ≡ suc nxt = omega in
+    let h_pow : 2 ^ ((known.args.log2_n - 1) - known.loop-stage.stage) ≡ 2 ^ nxt * 2 =
+        ap (λ x. 2 ^ x) e_exp ∙ pow-suc 2 nxt in
+    let h_lmx : known.loop-stage.lmx ≡ 2 ^ nxt * 2 = known.loop-stage.invariant.1 ∙ h_pow in
+    ( omega
+    , grind only (h_lmx, known.lmx.is)
+    , grind only (h_lmx, known.lmx.is, known.tw_off.is, known.loop-stage.invariant.2)
+    , known.loop-blk.invariant.1
+    , known.loop-blk.invariant.2
+    )
+
+pub fft_dif_in_place_opt-prove {𝓁} : fft_dif_in_place_opt-prove-goal {𝓁}
+fft_dif_in_place_opt-prove known =
+    let ok = known.requires.7 known.loop-sw.sw (grind only (known.loop-sw-test.is, known.len-n_swaps.ensures.value)) in
+    let eqv = get_elem?-eq-get_or known.args.br_a.now 0 {n = known.loop-sw.sw} omega in
+    grind only (ok, eqv, known.element-br_a.is, known.len-n.ensures.value, known.requires.2)
+
+pub fft_dif_in_place_opt-prove-2 {𝓁} : fft_dif_in_place_opt-prove-2-goal {𝓁}
+fft_dif_in_place_opt-prove-2 known =
+    let ok = known.requires.8 known.loop-sw.sw (grind only (known.loop-sw-test.is, known.len-n_swaps.ensures.value, known.requires.6)) in
+    let eqv = get_elem?-eq-get_or known.args.br_b.now 0 {n = known.loop-sw.sw} omega in
+    grind only (ok, eqv, known.element-br_b.is, known.len-n.ensures.value, known.requires.2)

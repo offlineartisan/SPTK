@@ -1,0 +1,428 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Proved baseline CPU kernels for `sp-nitech/SPTK` v4.4.
+//! Contract: Regime B (`0 ULP` exact IEEE-754 binary64).
+
+use core::simd::StdFloat;
+use core::simd::prelude::*;
+use dsp_core::{add64, div64, mul64, neg64, sub64};
+
+ghost { from RattleIeee.Arithmetic use add, mul, sqrt, sub };
+ghost { from RattleIeee.Float use binary64, canonicalize };
+
+/// Exact IEEE-754 binary64 square root via scalar lane of `f64x2::sqrt`.
+#[inline(always)]
+pub fn sqrt64(x: f64) -> f64
+    ensures { canonicalize result ≡ sqrt binary64 x }
+{
+    f64x2::from_array([x, 0.0]).sqrt().to_array()[0]
+}
+
+/// Exact radix-2 DIF FFT butterfly on scalar binary64.
+#[inline(always)]
+pub fn fft_bfly_scalar(
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    cosp: f64,
+    sinp: f64,
+) -> (f64, f64, f64, f64)
+    ensures {
+        ( canonicalize result.0
+        , canonicalize result.1
+        , canonicalize result.2
+        , canonicalize result.3 )
+        ≡ specs.sptk_fft_bfly64 x0 y0 x1 y1 cosp sinp
+    }
+{
+    let t1 = sub64(x0, x1);
+    let t2 = sub64(y0, y1);
+    let nx0 = add64(x0, x1);
+    let ny0 = add64(y0, y1);
+    let nx1 = add64(mul64(cosp, t1), mul64(sinp, t2));
+    let ny1 = sub64(mul64(cosp, t2), mul64(sinp, t1));
+    (nx0, ny0, nx1, ny1)
+}
+
+/// Exact DCT/IDCT complex twiddle multiply on scalar binary64.
+#[inline(always)]
+pub fn dct_twiddle_scalar(re: f64, im: f64, c: f64, s: f64) -> (f64, f64)
+    ensures {
+        (canonicalize result.0 ≡ specs.sptk_dct_twiddle_re64 re im c s)
+        × (canonicalize result.1 ≡ specs.sptk_dct_twiddle_im64 re im c s)
+    }
+{
+    let or = sub64(mul64(re, c), mul64(im, s));
+    let oi = add64(mul64(re, s), mul64(im, c));
+    (or, oi)
+}
+
+/// Exact binary64 autocorrelation matching `sptk::WaveformToAutocorrelation::Run`.
+pub fn autocorr_base(waveform: &[f64], num_order: usize, out: &mut [f64])
+    requires {
+        (num_order < length waveform.now)
+        × (num_order + 1 ≤ length out.old)
+    }
+    ensures {
+        (length out.new ≡ length out.old)
+        × ((m : ℕ) → m ≤ num_order →
+            specs.clane_f64 out.new m
+            ≡ specs.sptk_ac_sum waveform.now m (length waveform.now - m))
+    }
+{
+    let frame_len = waveform.len();
+    let n_lags = num_order + 1;
+    let mut m: usize = 0;
+    while m < n_lags {
+        let limit = frame_len - m;
+        let mut sum: f64 = 0.0;
+        let mut l: usize = 0;
+        while l < limit {
+            sum = add64(sum, mul64(waveform[l], waveform[l + m]));
+            l += 1;
+        }
+        out[m] = sum;
+        m += 1;
+    }
+}
+
+/// Exact binary64 Levinson-Durbin recursion matching `sptk::LevinsonDurbinRecursion::Run`.
+/// Returns status bitmask: bit 1 = ok, bit 0 = is_stable.
+pub fn levinson_durbin_base(r: &[f64], a: &mut [f64], c: &mut [f64]) -> u32
+    requires {
+        (1 ≤ length r.now)
+        × (length a.old ≡ length r.now)
+        × (length c.old ≡ length r.now)
+    }
+    ensures {
+        (length a.new ≡ length a.old)
+        × (length c.new ≡ length c.old)
+        × (result ≤ 3)
+    }
+{
+    let length = r.len();
+    let mut is_stable: u32 = 1;
+    a[0] = 0.0;
+    let mut e = r[0];
+    if e == 0.0 || e != e {
+        return is_stable;
+    }
+    let mut i: usize = 1;
+    while i < length {
+        let mut k = neg64(r[i]);
+        let mut j: usize = 1;
+        while j < i {
+            k = sub64(k, mul64(c[j], r[i - j]));
+            j += 1;
+        }
+        k = div64(k, e);
+        if k <= -1.0 || k >= 1.0 {
+            is_stable = 0;
+        }
+        let mut j2: usize = 1;
+        while j2 < i {
+            a[j2] = add64(c[j2], mul64(k, c[i - j2]));
+            j2 += 1;
+        }
+        a[i] = k;
+        e = mul64(e, sub64(1.0, mul64(k, k)));
+        if e == 0.0 || e != e {
+            return is_stable;
+        }
+        let mut cp: usize = 0;
+        while cp <= i {
+            c[cp] = a[cp];
+            cp += 1;
+        }
+        i += 1;
+    }
+    a[0] = sqrt64(e);
+    2 + is_stable
+}
+
+/// Exact binary64 Goertzel bank matching `sptk::GoertzelAnalysis::Run`.
+pub fn goertzel_bank_base(
+    signals: &[f64],
+    cos_tbl: &[f64],
+    sin_tbl: &[f64],
+    real_out: &mut [f64],
+    imag_out: &mut [f64],
+)
+    requires {
+        (length cos_tbl.now ≡ length sin_tbl.now)
+        × (length real_out.old ≡ length cos_tbl.now)
+        × (length imag_out.old ≡ length cos_tbl.now)
+    }
+    ensures {
+        (length real_out.new ≡ length real_out.old)
+        × (length imag_out.new ≡ length imag_out.old)
+        × ((k : ℕ) → k < length cos_tbl.now →
+            specs.clane_f64 real_out.new k
+            ≡ specs.sptk_goertzel_final_re signals.now (specs.lane_f64 cos_tbl.now k) (length signals.now))
+        × ((k : ℕ) → k < length cos_tbl.now →
+            specs.clane_f64 imag_out.new k
+            ≡ specs.sptk_goertzel_final_im signals.now (specs.lane_f64 cos_tbl.now k) (specs.lane_f64 sin_tbl.now k) (length signals.now))
+    }
+{
+    let table_size = cos_tbl.len();
+    let sig_len = signals.len();
+    let mut k: usize = 0;
+    while k < table_size {
+        let cos_k = cos_tbl[k];
+        let sin_k = sin_tbl[k];
+        let c = mul64(2.0, cos_k);
+        let mut s1: f64 = 0.0;
+        let mut s2: f64 = 0.0;
+        let mut t: usize = 0;
+        while t < sig_len {
+            let s0 = sub64(add64(signals[t], mul64(c, s1)), s2);
+            s2 = s1;
+            s1 = s0;
+            t += 1;
+        }
+        real_out[k] = sub64(mul64(s1, cos_k), s2);
+        imag_out[k] = mul64(s1, sin_k);
+        k += 1;
+    }
+}
+
+/// Exact binary64 radix-2 DIF complex FFT matching `sptk::FastFourierTransform::Run`.
+pub fn fft_dif_in_place_base(
+    x: &mut [f64],
+    y: &mut [f64],
+    sine_table: &[f64],
+    log2_n: usize,
+)
+    requires {
+        (2 ≤ log2_n)
+        × (log2_n ≤ 20)
+        × (length x.old ≡ 2 ^ log2_n)
+        × (length y.old ≡ 2 ^ log2_n)
+        × (length sine_table.now ≥ 2 ^ log2_n - 2 ^ (log2_n - 2) + 1)
+    }
+    ensures {
+        (length x.new ≡ length x.old)
+        × (length y.new ≡ length y.old)
+    }
+{
+    let n = x.len();
+    let half = 1usize << (log2_n - 1);
+    let q = 1usize << (log2_n - 2);
+    let stages = log2_n - 1;
+
+    let mut stage: usize = 0;
+    while stage < stages {
+        let lmx = 1usize << (log2_n - 1 - stage);
+        let lix = lmx << 1;
+        let lf = 1usize << stage;
+        let mut sin_idx: usize = 0;
+        let mut cos_idx: usize = q;
+        let mut i: usize = 0;
+        while i < lmx {
+            let sinp = sine_table[sin_idx];
+            let cosp = sine_table[cos_idx];
+            let mut idx: usize = i;
+            let mut li: usize = lix;
+            while li <= n {
+                let (nx0, ny0, nx1, ny1) = fft_bfly_scalar(
+                    x[idx],
+                    y[idx],
+                    x[idx + lmx],
+                    y[idx + lmx],
+                    cosp,
+                    sinp,
+                );
+                x[idx] = nx0;
+                y[idx] = ny0;
+                x[idx + lmx] = nx1;
+                y[idx + lmx] = ny1;
+                idx += lix;
+                li += lix;
+            }
+            sin_idx += lf;
+            cos_idx += lf;
+            i += 1;
+        }
+        stage += 1;
+    }
+
+    // Final radix-2 stage (lmx == 1)
+    let mut k: usize = 0;
+    while k < half {
+        let idx = k << 1;
+        let t1 = sub64(x[idx], x[idx + 1]);
+        let t2 = sub64(y[idx], y[idx + 1]);
+        x[idx] = add64(x[idx], x[idx + 1]);
+        y[idx] = add64(y[idx], y[idx + 1]);
+        x[idx + 1] = t1;
+        y[idx + 1] = t2;
+        k += 1;
+    }
+
+    // Bit-reversal permutation
+    let mut j: usize = 0;
+    let mut idx_br: usize = 0;
+    let br_end = n - 1;
+    while idx_br < br_end {
+        if idx_br < j && j < n {
+            let tx = x[idx_br];
+            x[idx_br] = x[j];
+            x[j] = tx;
+            let ty = y[idx_br];
+            y[idx_br] = y[j];
+            y[j] = ty;
+        }
+        let mut li = half;
+        while li > 0 && li <= j {
+            j -= li;
+            li >>= 1;
+        }
+        j += li;
+        idx_br += 1;
+    }
+}
+
+/// Exact binary64 DCT-II via 2N-point FFT matching `sptk::DiscreteCosineTransform::Run`.
+pub fn dct_run_base(
+    re_in: &[f64],
+    im_in: &[f64],
+    cos_tbl: &[f64],
+    sin_tbl: &[f64],
+    fft_sin_tbl: &[f64],
+    re_out: &mut [f64],
+    im_out: &mut [f64],
+    buf_re: &mut [f64],
+    buf_im: &mut [f64],
+    log2_2n: usize,
+)
+    requires {
+        (2 ≤ log2_2n)
+        × (log2_2n ≤ 20)
+        × (length buf_re.old ≡ 2 ^ log2_2n)
+        × (length buf_im.old ≡ 2 ^ log2_2n)
+        × (length re_in.now ≡ 2 ^ (log2_2n - 1))
+        × (length im_in.now ≡ 2 ^ (log2_2n - 1))
+        × (length cos_tbl.now ≡ 2 ^ (log2_2n - 1))
+        × (length sin_tbl.now ≡ 2 ^ (log2_2n - 1))
+        × (length re_out.old ≡ 2 ^ (log2_2n - 1))
+        × (length im_out.old ≡ 2 ^ (log2_2n - 1))
+        × (length fft_sin_tbl.now ≥ 2 ^ log2_2n - 2 ^ (log2_2n - 2) + 1)
+    }
+    ensures {
+        (length re_out.new ≡ length re_out.old)
+        × (length im_out.new ≡ length im_out.old)
+        × (length buf_re.new ≡ length buf_re.old)
+        × (length buf_im.new ≡ length buf_im.old)
+    }
+{
+    let n = re_in.len();
+    let mut i: usize = 0;
+    while i < n {
+        buf_re[i] = re_in[i];
+        buf_im[i] = im_in[i];
+        buf_re[n + i] = re_in[n - 1 - i];
+        buf_im[n + i] = im_in[n - 1 - i];
+        i += 1;
+    }
+    fft_dif_in_place_base(buf_re, buf_im, fft_sin_tbl, log2_2n);
+    let mut j: usize = 0;
+    while j < n {
+        let (or, oi) = dct_twiddle_scalar(buf_re[j], buf_im[j], cos_tbl[j], sin_tbl[j]);
+        re_out[j] = or;
+        im_out[j] = oi;
+        j += 1;
+    }
+}
+
+/// Exact binary64 IDCT-II via 2N-point FFT matching `sptk::InverseDiscreteCosineTransform::Run`.
+pub fn idct_run_base(
+    re_in: &[f64],
+    im_in: &[f64],
+    cos_tbl: &[f64],
+    sin_tbl: &[f64],
+    fft_sin_tbl: &[f64],
+    re_out: &mut [f64],
+    im_out: &mut [f64],
+    buf_re: &mut [f64],
+    buf_im: &mut [f64],
+    log2_2n: usize,
+)
+    requires {
+        (2 ≤ log2_2n)
+        × (log2_2n ≤ 20)
+        × (length buf_re.old ≡ 2 ^ log2_2n)
+        × (length buf_im.old ≡ 2 ^ log2_2n)
+        × (length re_in.now ≡ 2 ^ (log2_2n - 1))
+        × (length im_in.now ≡ 2 ^ (log2_2n - 1))
+        × (length cos_tbl.now ≡ 2 ^ log2_2n)
+        × (length sin_tbl.now ≡ 2 ^ log2_2n)
+        × (length re_out.old ≡ 2 ^ (log2_2n - 1))
+        × (length im_out.old ≡ 2 ^ (log2_2n - 1))
+        × (length fft_sin_tbl.now ≥ 2 ^ log2_2n - 2 ^ (log2_2n - 2) + 1)
+    }
+    ensures {
+        (length re_out.new ≡ length re_out.old)
+        × (length im_out.new ≡ length im_out.old)
+        × (length buf_re.new ≡ length buf_re.old)
+        × (length buf_im.new ≡ length buf_im.old)
+    }
+{
+    let n = re_in.len();
+    let dft_n = buf_re.len();
+    let mut i: usize = 0;
+    while i < n {
+        buf_re[i] = re_in[i];
+        buf_im[i] = im_in[i];
+        i += 1;
+    }
+    buf_re[n] = 0.0;
+    buf_im[n] = 0.0;
+    let mut m: usize = 1;
+    while m < n {
+        buf_re[dft_n - m] = neg64(re_in[m]);
+        buf_im[dft_n - m] = neg64(im_in[m]);
+        m += 1;
+    }
+    let mut t: usize = 0;
+    while t < dft_n {
+        let (or, oi) = dct_twiddle_scalar(buf_re[t], buf_im[t], cos_tbl[t], sin_tbl[t]);
+        buf_re[t] = or;
+        buf_im[t] = oi;
+        t += 1;
+    }
+    fft_dif_in_place_base(buf_re, buf_im, fft_sin_tbl, log2_2n);
+    let mut j: usize = 0;
+    while j < n {
+        re_out[j] = buf_re[j];
+        im_out[j] = buf_im[j];
+        j += 1;
+    }
+}
+
+#[test]
+fn test_sptk_base_smoke()
+    panics_only_if { ⊤ }
+{
+    let w: [f64; 4] = [1.0, 2.0, 3.0, 4.0];
+    let mut ac: [f64; 3] = [0.0; 3];
+    autocorr_base(&w, 2, &mut ac);
+    assert_eq!(ac[0], 30.0);
+    assert_eq!(ac[1], 20.0);
+    assert_eq!(ac[2], 11.0);
+
+    let mut a: [f64; 3] = [0.0; 3];
+    let mut c: [f64; 3] = [0.0; 3];
+    let st = levinson_durbin_base(&ac, &mut a, &mut c);
+    assert_eq!(st, 3);
+
+    let sig: [f64; 4] = [1.0, 0.0, -1.0, 0.0];
+    let cos_t: [f64; 2] = [1.0, 0.0];
+    let sin_t: [f64; 2] = [0.0, 1.0];
+    let mut gr: [f64; 2] = [0.0; 2];
+    let mut gi: [f64; 2] = [0.0; 2];
+    goertzel_bank_base(&sig, &cos_t, &sin_t, &mut gr, &mut gi);
+    assert_eq!(gr[0], 0.0);
+    assert_eq!(gr[1], 2.0);
+}
